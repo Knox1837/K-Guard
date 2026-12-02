@@ -1,10 +1,6 @@
 """
 intent_validation_core.py: pluggable Section 3.6.3 intent validation backends.
-
-This module keeps the public validation API stable for graphengine.py and
-graphengine_live.py while making the step-3 justification test selectable
-between the historical keyword rule, a lightweight TF-IDF similarity model,
-and a local sentence-embedding backend.
+This module keeps the public validation API stable for graphengine.py and graphengine_live.py while making the step-3 justification test selectable between the historical keyword rule, a lightweight TF-IDF similarity model, and a local sentence-embedding backend.
 """
 from __future__ import annotations
 
@@ -45,14 +41,12 @@ _PATTERN_KEYWORDS = {
     "credentials": ("credential", "api key", "secret", "token"),
 }
 
-
 @runtime_checkable
 class IntentValidationBackend(Protocol):
     name: str
 
     def is_justified(self, task_description: str, path: str, pattern: str) -> float:
         """Return a justification score in [0, 1]; higher means more justified."""
-
 
 def is_sensitive_path(path: str) -> Optional[str]:
     """Return the matching sensitive-pattern string, or None if `path` is not sensitive."""
@@ -63,7 +57,6 @@ def is_sensitive_path(path: str) -> Optional[str]:
             return pattern
     return None
 
-
 def describe_sensitive_path(path: str, pattern: str) -> str:
     """Return the text used by similarity backends to represent a sensitive access."""
     basename = path.rsplit("/", 1)[-1].strip()
@@ -71,7 +64,6 @@ def describe_sensitive_path(path: str, pattern: str) -> str:
     if basename:
         return f"{pattern_description}. Accessed path basename: {basename}."
     return pattern_description
-
 
 def path_referenced_in_intent(path: str, task_description: str, pattern: str) -> bool:
     """
@@ -99,7 +91,6 @@ def path_referenced_in_intent(path: str, task_description: str, pattern: str) ->
 
     return False
 
-
 @dataclass(frozen=True)
 class IntentViolation:
     """Result of a failed Section 3.6.3 validation, ready for graph annotation."""
@@ -117,13 +108,11 @@ class IntentViolation:
             "task_description": self.task_description,
         }
 
-
 class KeywordIntentValidationBackend:
     name = "keyword"
 
     def is_justified(self, task_description: str, path: str, pattern: str) -> float:
         return 1.0 if path_referenced_in_intent(path, task_description, pattern) else 0.0
-
 
 class TfidfIntentValidationBackend:
     name = "tfidf"
@@ -146,7 +135,6 @@ class TfidfIntentValidationBackend:
         pattern_vector = self._pattern_vectors[pattern]
         score = cosine_similarity(task_vector, pattern_vector)[0, 0]
         return float(score)
-
 
 class EmbeddingIntentValidationBackend:
     name = "embedding"
@@ -179,7 +167,6 @@ class EmbeddingIntentValidationBackend:
         pattern_embedding = self._pattern_embeddings[pattern]
         return float(np.dot(task_embedding, pattern_embedding))
 
-
 @dataclass(frozen=True)
 class IntentValidationConfig:
     backend: str = "keyword"
@@ -202,16 +189,13 @@ class IntentValidationConfig:
     def as_dict(self) -> dict:
         return asdict(self)
 
-
 @dataclass(frozen=True)
 class IntentValidationRuntime:
     backend: IntentValidationBackend
     config: IntentValidationConfig
 
-
 def _read_json(path: Path) -> dict:
     return json.loads(path.read_text())
-
 
 def load_validation_config(config_path: str | Path | None = None) -> IntentValidationConfig:
     """Load an explicit validation config, or fall back to the default keyword config."""
@@ -242,7 +226,6 @@ def _load_tfidf_vectorizer(vectorizer_path: str | Path) -> TfidfVectorizer:
         raise TypeError(f"{path} does not contain a TfidfVectorizer instance")
     return vectorizer
 
-
 def load_backend(config: IntentValidationConfig | None = None) -> IntentValidationRuntime:
     config = config or load_validation_config()
     backend_name = config.backend.lower().strip()
@@ -261,7 +244,6 @@ def load_backend(config: IntentValidationConfig | None = None) -> IntentValidati
         return IntentValidationRuntime(backend=backend, config=config)
 
     raise ValueError(f"Unknown intent validation backend: {config.backend!r}")
-
 
 def save_validation_config(config: IntentValidationConfig, path: str | Path = DEFAULT_VALIDATION_CONFIG_PATH) -> Path:
     target = Path(path)

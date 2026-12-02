@@ -179,8 +179,7 @@ struct event_t {
 
 FILE *jsonl_file = NULL;
 
-// Section 3.6.2/3.6.3: intent_map fd is resolved once in 
-// main() and read-only here; src/user/intent_shim.py is the only writer via bpftool map update.
+// Section 3.6.2/3.6.3: intent_map fd is resolved once in main() and read-only here; src/user/intent_shim.py is the only writer via bpftool map update.
 static int g_intent_map_fd = -1;
 
 // Mirrors struct intent_val_t in src/kernel/kguard.bpf.c.
@@ -281,8 +280,6 @@ static int handle_event(void *ctx, void *data, size_t sz) {
 
     struct pid_degree_t *proc_stats = get_or_create_pid_entry(e->pid, e->start_time_ns);
 
-    // Section 3.6.3 step 1: on every FILE_OPEN event, look up the originating PID in intent_map
-    // via the skeleton fd instead of invoking bpftool; this is on the hot path for every open() syscall.
     struct intent_val_t intent_val;
     int has_intent = 0;
     if (e->event_type == TYPE_OPEN && g_intent_map_fd >= 0) {
@@ -389,8 +386,6 @@ static int handle_event(void *ctx, void *data, size_t sz) {
                    e->pid, e->ppid, e->uid, e->gid, e->comm, e->filename);
             break;
         case TYPE_OPEN:
-            // Section 3.6.3: "intent" is the declared task description for this PID if IntentShim registered it before exec; 
-            // otherwise it is JSON null, so downstream consumers must fall back to the standard non-intent anomaly path only.
             if (has_intent) {
                 printf("\"event\": \"OPEN\", \"pid\": %u, \"ppid\": %u, \"uid\": %u, \"gid\": %u, \"comm\": \"%s\", \"target\": \"%s\", \"assigned_fd\": %lld, \"intent\": \"%s\"}\n",
                        e->pid, e->ppid, e->uid, e->gid, e->comm, e->filename, e->retval, json_escape(intent_val.task));
@@ -730,8 +725,6 @@ int main(void) {
         return 1;
     }
 
-    // Section 3.6.2: resolve intent_map's fd once so handle_event() can do
-    // a cheap per-OPEN-event lookup instead of any subprocess/bpftool call.
     g_intent_map_fd = bpf_map__fd(skel->maps.intent_map);
     if (g_intent_map_fd < 0) {
         fprintf(stderr, "Warning: could not resolve intent_map fd — Intent-Aware "

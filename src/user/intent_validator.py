@@ -1,9 +1,6 @@
 """
-Compatibility facade for the pluggable intent-validation core.
-
-graphengine.py and graphengine_live.py keep importing this module, but the
-real backend logic now lives in intent_validation_core.py so the validation
-strategy can be swapped without changing the public API.
+Compatibility module for the pluggable intent-validation core.
+graphengine.py and graphengine_live.py keep importing this module, but the real backend logic is in intent_validation_core.py so the validation strategy can be swapped without changing the public API.
 """
 from __future__ import annotations
 

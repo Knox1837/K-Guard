@@ -1,41 +1,5 @@
-#!/usr/bin/env python3
 """
-intent_shim.py: Section 3.6.2: IntentShim.
-
-A lightweight subprocess wrapper for AI agent frameworks. Before each fork/exec,
-IntentShim writes the agent's task description into the kernel's intent_map BPF
-hash, keyed by the child PID, so monitor.c can attach that declared intent to
-FILE_OPEN events from that process.
-
-Ordering guarantee
--------------------
-Section 3.6.2 requires the map write to happen in user space before the child
-begins execution. A plain fork/exec has no guaranteed ordering, so the child
-could open files before the parent finishes bpftool map update. IntentShim
-avoids this race with a pipe rendezvous around raw os.fork() and os.execvp():
-
-1. Create a pipe and fork.
-2. The child blocks on a read before exec.
-3. The parent writes the intent_map entry with bpftool and then writes a byte
-   to the pipe.
-4. The child unblocks and continues directly into exec.
-
-This ensures the intent write completes before the child starts running.
-
-Why not subprocess.Popen
-------------------------
-An earlier version used subprocess.Popen with preexec_fn and SIGSTOP/SIGCONT.
-That approach is still racy and, more importantly, Popen blocks waiting for its
-internal O_CLOEXEC pipe to close. If the child stops before exec, that pipe
-never closes and the parent hangs. Raw os.fork()/os.execvp() avoids that
-failure mode entirely.
-
-Caveats
--------
-- monitor must already be running so the map is loaded.
-- intent_map is resolved by name via bpftool, using the same pattern as
-  clc_daemon.py.
-- bpftool must be installed and invoked with sudo.
+A lightweight subprocess wrapper for AI agent frameworks. Before each fork/exec, IntentShim writes the agent's task description into the kernel's intent_map BPF hash, keyed by the child PID, so monitor.c can attach that declared intent to FILE_OPEN events from that process.
 """
 from __future__ import annotations
 
@@ -68,12 +32,8 @@ class IntentShimError(RuntimeError):
 
 _BPFTOOL_TIMEOUT_SEC = 5  # a healthy `bpftool` call is near-instant; never block the caller
 
-# `-n`: never prompt for a password. If passwordless sudo isn't configured
-# for bpftool, the call fails fast (returncode != 0) instead of hanging
-# the whole pipeline waiting on a TTY that doesn't exist in an agent's
-# subprocess context.
+# `-n`: never prompt for a password. If passwordless sudo isn't configured for bpftool, the call fails fast instead of hanging the whole pipeline waiting on a TTY that doesn't exist in an agent's subprocess context.
 _SUDO_NON_INTERACTIVE = "sudo -n"
-
 
 def _run_bpftool(cmd: str) -> subprocess.CompletedProcess:
     return subprocess.run(
@@ -84,7 +44,6 @@ def _run_bpftool(cmd: str) -> subprocess.CompletedProcess:
         stdin=subprocess.DEVNULL,
         timeout=_BPFTOOL_TIMEOUT_SEC,
     )
-
 
 def _write_intent(pid: int, task_description: str) -> None:
     key = _pid_key_bytes(pid)
@@ -102,20 +61,15 @@ def _write_intent(pid: int, task_description: str) -> None:
             f"passwordless sudo configured for bpftool?"
         )
 
-
 def _clear_intent(pid: int) -> None:
     """
-    Best-effort cleanup of a still-pending intent entry (e.g. if the shim
-    itself is interrupted). Not required for correctness: the kernel also
-    clears intent_map on process exit (see handle_exit in kguard.bpf.c),
-    so a failure here is silently non-fatal.
+    Best-effort cleanup of a still-pending intent entry
     """
     key = _pid_key_bytes(pid)
     try:
         _run_bpftool(f"{_SUDO_NON_INTERACTIVE} bpftool map delete name {MAP_NAME} key {key}")
     except (subprocess.TimeoutExpired, OSError):
         pass
-
 
 def _exit_code_from_status(status: int) -> int:
     """Mirror subprocess.Popen.returncode's convention: negative signal
@@ -124,14 +78,9 @@ def _exit_code_from_status(status: int) -> int:
         return -os.WTERMSIG(status)
     return os.WEXITSTATUS(status)
 
-
 class _ShimProcess:
     """
-    Minimal, stdlib-only process handle for a child launched by
-    IntentShim.run(). Deliberately NOT a subprocess.Popen (see the module
-    docstring's "Why not subprocess.Popen" section) — this only exposes
-    the small subset of Popen's API (`pid`, `wait()`, `poll()`,
-    `returncode`) that callers actually need.
+    Minimal, stdlib-only process handle for a child launched by IntentShim.run()
     """
 
     def __init__(self, pid: int):
@@ -151,26 +100,13 @@ class _ShimProcess:
                 self.returncode = _exit_code_from_status(status)
         return self.returncode
 
-
 class IntentShim:
     """
-    Wraps subprocess creation for an AI agent framework, registering each
-    child's declared task description in K-Guard's intent_map before it
-    starts running.
-
-    Usage:
-        shim = IntentShim()
-        proc = shim.run(
-            ["python3", "backup_script.py"],
-            task_description="Back up project config files to S3",
-        )
-        proc.wait()
+    Wraps subprocess creation for an AI agent framework, registering each child's declared task description in K-Guard's intent_map before it starts running.
     """
 
     def __init__(self, enabled: bool = True):
-        # `enabled=False` lets an agent framework no-op this shim in
-        # environments without K-Guard/bpftool (e.g. plain local dev),
-        # rather than forcing every call site to branch on availability.
+        # `enabled=False` lets an agent framework no op this shim in environments without K-Guard/bpftool rather than forcing every call site to branch on availability.
         self.enabled = enabled
 
     def run(
@@ -181,15 +117,7 @@ class IntentShim:
         env: Optional[dict] = None,
     ) -> Union[subprocess.Popen, "_ShimProcess"]:
         """
-        Launches `cmd`, registering `task_description` against the
-        child's PID in intent_map before it begins executing (see the
-        module docstring's pipe-rendezvous protocol).
-
-        A failed intent_map write is logged as a warning but never blocks
-        or kills the child — per Section 3.6.3 step 1, a PID with no
-        intent entry simply falls back to the standard anomaly pipeline,
-        which is a safe (if less informative) degradation, not an error
-        condition worth failing the agent's actual task over.
+        Launches `cmd`, registering `task_description` against the child's PID in intent_map before it begins executing
         """
         argv = shlex.split(cmd) if isinstance(cmd, str) else list(cmd)
 
@@ -200,7 +128,7 @@ class IntentShim:
         pid = os.fork()
 
         if pid == 0:
-            # --- Child ---
+            # Child
             try:
                 os.close(write_fd)
                 os.read(read_fd, 1)  # blocks until the parent has written our intent
@@ -215,7 +143,7 @@ class IntentShim:
                 pass  # can't safely log/raise post-fork; just fall through to _exit
             os._exit(127)  # only reached if exec() itself failed
 
-        # --- Parent ---
+        # Parent
         os.close(read_fd)
         proc = _ShimProcess(pid)
         try:
@@ -227,7 +155,6 @@ class IntentShim:
             os.close(write_fd)
 
         return proc
-
 
 if __name__ == "__main__":
     import argparse

@@ -7,6 +7,7 @@ import networkx as nx
 from pyvis.network import Network
 from graph import NODE_COUNT_HISTORY_FILE, export_interactive_graph
 from intent_validator import validate_open_event
+from enforcement import enforce_violation, ENFORCE_MODE
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 OUTPUT_DIR = BASE_DIR / "output"
@@ -73,9 +74,7 @@ node_last_seen = {}      # node_id -> latest timestamp_ns that touched it
 latest_event_ts = 0      # the newest timestamp_ns observed from any event so far
 last_prune_time = time.time()
 
-# Section 3.6.3: PIDs that triggered INTENT_VIOLATION; the design says to add them to the KDL's kdl_active map immediately, 
-# but the KDL itself (Section 3.10, fmod_ret syscall spoofing) is not yet implemented. This set is the future hook point for that wiring; 
-# today it only drives the [INTENT_VIOLATION] log and graph annotation.
+# Section 3.6.3: PIDs that triggered INTENT_VIOLATION
 KDL_ACTIVE_PIDS = set()
 
 def touch(node_id, ts):
@@ -165,17 +164,18 @@ try:
                     touch(process_node_id, ts)
                     touch(target, ts)
 
-                # Section 3.6.3: Intent-Aware validation. "intent" is None
-                # (JSON null) for PIDs IntentShim never registered, those
-                # fall back to the standard SENSITIVE_KEYWORDS pipeline
-                # above only, per step 1 of the algorithm.
+                # Section 3.6.3: Intent-Aware validation. "intent" is None (JSON null) for PIDs IntentShim never registered
+                # those fall back to the standard SENSITIVE_KEYWORDS pipeline bove only, per step 1 of the algorithm.
                 task_description = event.get("intent")
                 violation = validate_open_event(pid, target, task_description)
                 if violation is not None:
+                    # Level 1 enforcement: act first, annotate the graph after.
+                    enforcement_action = enforce_violation(pid, start_time, comm)
                     if not G.has_node(process_node_id):
                         G.add_node(process_node_id, type="process", comm=comm, pid=pid)
 
                     G.nodes[process_node_id]["security_label"] = "INTENT_VIOLATION"
+                    G.nodes[process_node_id]["enforcement_action"] = enforcement_action
                     G.nodes[process_node_id]["intent_violation_path"] = violation.path
                     G.nodes[process_node_id]["intent_violation_pattern"] = violation.pattern
                     G.nodes[process_node_id]["intent_task_description"] = violation.task_description
@@ -190,6 +190,9 @@ try:
                         f"by its declared task: {violation.task_description!r}",
                         flush=True,
                     )
+                    print(f"[ENFORCE] mode={ENFORCE_MODE} pid={pid} comm={comm!r} action={enforcement_action}", flush=True)
+                    if enforcement_action == "stopped":
+                        print(f"[ENFORCE] resume with: kill -CONT {pid}   |   terminate with: kill -KILL {pid}", flush=True)
 
             # 4. NETWORK HANDLING 
             elif type_id == TYPE_TCP_CONNECT:

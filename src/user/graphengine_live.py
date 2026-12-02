@@ -12,6 +12,7 @@ from flask_socketio import SocketIO, emit
 import threading
 import networkx as nx
 from intent_validator import validate_open_event
+from enforcement import enforce_violation, ENFORCE_MODE
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = 'kguard-live-monitoring'
@@ -75,10 +76,7 @@ node_last_seen = {}
 latest_event_ts = 0
 last_prune_time = time.time()
 
-# Section 3.6.3: PIDs that have raised an INTENT_VIOLATION. See the matching
-# comment in graphengine.py — this is the hook point for the not-yet-built
-# Kernel Deception Layer (Section 3.10); today it only drives the log line
-# and node annotation below.
+# Section 3.6.3: PIDs that have raised an INTENT_VIOLATION.
 KDL_ACTIVE_PIDS = set()
 
 # Stats
@@ -233,18 +231,18 @@ def process_event(event):
             touch(process_node_id, ts)
             touch(target, ts)
 
-        # Section 3.6.3: Intent-Aware validation. "intent" is None (JSON
-        # null) for PIDs IntentShim never registered — those fall back to
-        # the standard SENSITIVE_KEYWORDS pipeline above only, per step 1
-        # of the algorithm.
+        # Section 3.6.3: Intent-Aware validation. "intent" is None for PIDs IntentShim never registered- those fall back to the standard SENSITIVE_KEYWORDS pipeline above only, per step 1 of the algorithm.
         task_description = event.get("intent")
         violation = validate_open_event(pid, target, task_description)
         if violation is not None:
+            # Level 1 enforcement: act first, annotate the graph after.
+            enforcement_action = enforce_violation(pid, start_time, comm)
             if not G.has_node(process_node_id):
                 G.add_node(process_node_id, type="process", comm=comm, pid=pid)
                 nodes_to_add.append(make_node_data(process_node_id, G.nodes[process_node_id]))
 
             G.nodes[process_node_id]["security_label"] = "INTENT_VIOLATION"
+            G.nodes[process_node_id]["enforcement_action"] = enforcement_action
             G.nodes[process_node_id]["intent_violation_path"] = violation.path
             G.nodes[process_node_id]["intent_violation_pattern"] = violation.pattern
             G.nodes[process_node_id]["intent_task_description"] = violation.task_description
@@ -260,6 +258,9 @@ def process_event(event):
                 f"by its declared task: {violation.task_description!r}",
                 flush=True,
             )
+            print(f"[ENFORCE] mode={ENFORCE_MODE} pid={pid} comm={comm!r} action={enforcement_action}", flush=True)
+            if enforcement_action == "stopped":
+                print(f"[ENFORCE] resume with: kill -CONT {pid}   |   terminate with: kill -KILL {pid}", flush=True)
     
     # 4. NETWORK CONNECT HANDLING
     elif type_id == TYPE_TCP_CONNECT:

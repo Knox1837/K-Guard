@@ -8,7 +8,7 @@ Install the required system build dependencies and generate the `vmlinux.h` head
 
 ```bash
 sudo apt update
-sudo apt install -y clang llvm libbpf-dev libelf-dev build-essential bpftool python3-pip
+sudo apt install -y clang llvm cmake pkgconf libbpf-dev libelf-dev zlib1g-dev build-essential bpftool python3-pip
 pip3 install -r requirements.txt
 
 # Generate the kernel definition header
@@ -17,12 +17,18 @@ mkdir include && bpftool btf dump file /sys/kernel/btf/vmlinux format c > includ
 
 ## Compilation
 ```
-make clean && make
+cmake -S . -B build && cmake --build build   # produces ./monitor in the project root
 ```
+`include/vmlinux.h` is used if present, otherwise it is generated from `/sys/kernel/btf/vmlinux`.
+The original `make clean && make` flow still works on x86.
 
 ## Execution
 ```
 sudo ./monitor | python3 src/user/graphengine.py
+```
+To also act on intent violations (see [Enforcement](#3-enforcement-optional)):
+```
+sudo ./monitor | python3 src/user/graphengine.py --enforce kill
 ```
 
 ## Viewing the live Topology
@@ -167,6 +173,35 @@ can see it in the interactive graph or in `output/system_behavior_graph.gexf`.
 PIDs with no registered intent (i.e. not launched through IntentShim)
 are unaffected and continue to go through the standard, non-intent
 anomaly pipeline only, per Section 3.6.3's step 1.
+
+### 3. Enforcement (optional)
+
+By default a violation is only reported (`audit`). Pass `--enforce` (or set
+`KGUARD_ENFORCE`) to have the engine act on the violating process:
+
+| Mode | Behaviour |
+|---|---|
+| `audit` (default) | Log only |
+| `stop` | `SIGSTOP` the process for inspection (resume with `kill -CONT <pid>`) |
+| `kill` | `SIGKILL` the process |
+
+```bash
+sudo ./monitor | python3 src/user/graphengine.py --enforce kill
+# or: sudo ./monitor | KGUARD_ENFORCE=stop python3 src/user/graphengine_live.py
+```
+
+Both `graphengine.py` and `graphengine_live.py` support it. Each action is
+logged as `[ENFORCE] mode=... pid=... action=...` and stored on the process
+node as `enforcement_action`.
+
+Limits: enforcement runs in user space after the open has happened, so the
+first read of the file is not prevented; it stops what the process would do
+next (for example an exfil connection). It never signals PID 1, the engine
+itself, or protected system processes. The engine can only signal processes
+owned by its own user unless it runs as root or `KGUARD_ENFORCE_SUDO=1` is set
+(requires passwordless sudo).
+
+Unit tests (no root or eBPF needed): `python3 -m pytest tests/test_enforcement.py`
 
 ### Try it without root/eBPF
 

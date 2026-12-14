@@ -24,3 +24,6 @@ ml/models/*
 !ml/models/baseline_model.joblib 
 
 build/
+compile_commands.json
+.cache/
+.clangd

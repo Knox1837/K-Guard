@@ -141,7 +141,7 @@ class EmbeddingIntentValidationBackend:
 
     def __init__(self, model_name: str = DEFAULT_EMBEDDING_MODEL_NAME):
         try:
-            from sentence_transformers import SentenceTransformer
+            from sentence_transformers import SentenceTransformer # type: ignore[reportMissingImports]
         except ImportError as exc:  # pragma: no cover - depends on environment
             raise RuntimeError(
                 "sentence-transformers is required for the embedding backend. "

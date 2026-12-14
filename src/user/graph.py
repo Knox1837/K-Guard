@@ -46,7 +46,13 @@ def export_interactive_graph(
     if len(g_ig.vs) > 200:
         print(f"[INFO] Graph has {len(g_ig.vs)} size exceeding 200, Filtering by degree.")
         top_indices = sorted(range(len(g_ig.vs)), key=lambda i: g_ig.degree(i), reverse=True)[:200]
-        g_ig = g_ig.subgraph(top_indices)
+        # Never trim away intent violations (or what they touched), however low their degree.
+        keep = set(top_indices)
+        for i, v in enumerate(g_ig.vs):
+            if _is_intent_violation(v.attributes()):
+                keep.add(i)
+                keep.update(g_ig.neighbors(i))
+        g_ig = g_ig.subgraph(sorted(keep))
         graph_obj = g_ig.to_networkx()
 
     # Create a PyVis network object with dark mode and smooth physics
@@ -75,6 +81,7 @@ def export_interactive_graph(
 
     for node, attrs in graph_obj.nodes(data=True):
         node_type = attrs.get("type", "unknown")
+        border_width = 1
         
         # Format Node Visual Style and Labels based on Section 3.4 Criteria
         if node_type == "process":
@@ -83,6 +90,25 @@ def export_interactive_graph(
             color = "#ff7675" # Pastel Red for Active Processes
             shape = "dot"
             size = 25
+            if _is_intent_violation(attrs):
+                # Opened a sensitive file its declared task doesn't justify
+                action = attrs.get("enforcement_action")
+                color = {"background": "#ff9f1a", "border": "#d63031"}  # Orange, red outline
+                border_width = 4
+                size = 32
+                label = f"\u26a0 {label}"
+                title += "\n\nINTENT VIOLATION"
+                if attrs.get("intent_violation_path"):
+                    title += f"\nOpened: {attrs.get('intent_violation_path')}"
+                if attrs.get("intent_violation_pattern"):
+                    title += f"\nMatched pattern: {attrs.get('intent_violation_pattern')}"
+                if attrs.get("intent_task_description"):
+                    title += f"\nDeclared task: {attrs.get('intent_task_description')}"
+                if action:
+                    title += f"\nEnforcement: {action}"
+            elif attrs.get("security_label"):
+                color = "#d63031"  # Dark red: other detector labels (reverse shell, privesc, ...)
+                title += f"\n\nSecurity label: {attrs.get('security_label')}"
         elif node_type == "file_binary":
             label = node.split("/")[-1] if "/" in str(node) else str(node)
             title = f"Binary Target:\n{node}"
@@ -110,7 +136,8 @@ def export_interactive_graph(
 
         # Relabel our complex tuple key (pid, start_time) to a safe string index
         safe_node_id = f"proc_{node[0]}_{node[1]}" if isinstance(node, tuple) else str(node)
-        net.add_node(safe_node_id, label=label, title=title, color=color, shape=shape, size=size)
+        net.add_node(safe_node_id, label=label, title=title, color=color, shape=shape, size=size,
+                     borderWidth=border_width)
 
     # Translate Edges into the PyVis interface
     for source, target, edge_attrs in graph_obj.edges(data=True):
@@ -198,6 +225,11 @@ def _load_node_count_history(history_path):
         cleaned_history.append({"label": label, "count": count})
     return cleaned_history
 
+def _is_intent_violation(attrs):
+    """True for a process node flagged by the intent validator (or acted on by enforcement)."""
+    return attrs.get("security_label") == "INTENT_VIOLATION" or bool(attrs.get("enforcement_action"))
+
+
 def _build_legend_html():
     return """
     <div id="kguard-legend" style="position: absolute; top: 20px; left: 20px; background: #161b22;
@@ -206,6 +238,9 @@ def _build_legend_html():
         <div style="color: #f0f6fc; font-size: 12px; font-weight: 600; margin-bottom: 6px;">Legend</div>
         <div style="display:flex;align-items:center;gap:8px;font:11px sans-serif;color:#e6edf3;margin:4px 0;">
             <div style="width:12px;height:12px;border-radius:50%;background:#ff7675;flex-shrink:0;"></div>Process
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;font:11px sans-serif;color:#e6edf3;margin:4px 0;">
+            <div style="width:12px;height:12px;border-radius:50%;background:#ff9f1a;border:2px solid #d63031;box-sizing:border-box;flex-shrink:0;"></div>Intent violation
         </div>
         <div style="display:flex;align-items:center;gap:8px;font:11px sans-serif;color:#e6edf3;margin:4px 0;">
             <div style="width:12px;height:12px;background:#74b9ff;flex-shrink:0;transform:rotate(45deg);"></div>Binary

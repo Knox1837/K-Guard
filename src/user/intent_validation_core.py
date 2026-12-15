@@ -16,6 +16,8 @@ import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
+from sensitive_paths import get_sensitive_paths_config
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BENCHMARK_DIR = REPO_ROOT / "benchmarks" / "intent_aware"
 ARTIFACT_DIR = BENCHMARK_DIR / "artifacts"
@@ -23,23 +25,12 @@ DEFAULT_VALIDATION_CONFIG_PATH = BENCHMARK_DIR / "intent_validation_config.json"
 DEFAULT_TFIDF_VECTORIZER_PATH = ARTIFACT_DIR / "tfidf_vectorizer.pkl"
 DEFAULT_EMBEDDING_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 
-SENSITIVE_PATH_PATTERNS = [".ssh/", "/etc/shadow", ".gnupg/", ".env", "credentials"]
-
-SENSITIVE_PATH_DESCRIPTIONS = {
-    ".ssh/": "SSH private keys, authorized_keys, known_hosts, and other ~/.ssh material",
-    "/etc/shadow": "Linux password hash database in /etc/shadow",
-    ".gnupg/": "GPG and GNUPG keyring material, including secret keys",
-    ".env": "dotenv configuration files and environment secrets",
-    "credentials": "API credentials, tokens, secrets, and deployment keys",
-}
-
-_PATTERN_KEYWORDS = {
-    ".ssh/": ("ssh", "id_rsa", "id_ed25519", "known_hosts", "authorized_keys", "ssh key"),
-    "/etc/shadow": ("shadow", "password hash", "/etc/shadow"),
-    ".gnupg/": ("gnupg", "gpg", "pgp key"),
-    ".env": (".env", "environment variable", "env file", "dotenv"),
-    "credentials": ("credential", "api key", "secret", "token"),
-}
+# Sensitive-path patterns, descriptions, and per-pattern justifying keywords all come from config/sensitive_paths.yaml (the single source of truth shared with the kernel-side monitor, the ML features, and the graph engine). 
+# These module level names are kept for backwards compatibility with existing imports.
+_SENSITIVE_PATHS_CONFIG = get_sensitive_paths_config()
+SENSITIVE_PATH_PATTERNS = [p.match for p in _SENSITIVE_PATHS_CONFIG.patterns]
+SENSITIVE_PATH_DESCRIPTIONS = {p.match: p.description for p in _SENSITIVE_PATHS_CONFIG.patterns}
+_PATTERN_KEYWORDS = {p.match: p.keywords for p in _SENSITIVE_PATHS_CONFIG.patterns}
 
 @runtime_checkable
 class IntentValidationBackend(Protocol):
@@ -337,6 +328,10 @@ def validate_open_event(pid: int, path: str, task_description: Optional[str]) ->
 
     pattern = is_sensitive_path(path)
     if pattern is None:
+        return None
+
+    # The per-pattern keyword allowlist (config/sensitive_paths.yaml) always justifies an access, regardless of which backend is active: it's the cheap, auditable escape hatch for tasks whose description doesn't score well under tfidf/embedding similarity but clearly names the pattern.
+    if path_referenced_in_intent(path, task_description, pattern):
         return None
 
     runtime = get_active_validation_runtime()

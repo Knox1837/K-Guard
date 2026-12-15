@@ -4,8 +4,17 @@ ml/config.py
 """
 # Tuning for further accuracy
 
-# arbitrary keywords considered sensitive
-SENSITIVE_KEYWORDS = ["shadow", "passwd", "secret", "root", ".ssh", "credential"]
+import sys
+from pathlib import Path
+
+_USER_SRC = Path(__file__).resolve().parents[1] / "src" / "user"
+if str(_USER_SRC) not in sys.path:
+    sys.path.insert(0, str(_USER_SRC))
+
+from sensitive_paths import get_sensitive_paths_config  # noqa: E402
+
+# Sensitive keywords considered sensitive, loaded from config/sensitive_paths.yaml (the single source of truth shared with the kernel-side monitor and the intent-validation pipeline) rather than hardcoded here.
+SENSITIVE_KEYWORDS = get_sensitive_paths_config().flat_keywords()
 
 # Ports considered "well known"
 # expected for outbound traffic

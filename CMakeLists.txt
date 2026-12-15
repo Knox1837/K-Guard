@@ -37,6 +37,21 @@ endif()
 set(GEN_DIR ${CMAKE_BINARY_DIR}/generated)
 file(MAKE_DIRECTORY ${GEN_DIR})
 
+# Sensitive-path keyword table, generated from config/sensitive_paths.yaml (the
+# single source of truth shared with the Python user-space checks) so the
+# kernel-side monitor's keyword scan never drifts out of sync.
+find_program(PYTHON3_EXE NAMES python3 REQUIRED)
+set(SENSITIVE_PATHS_YAML ${CMAKE_SOURCE_DIR}/config/sensitive_paths.yaml)
+set(SENSITIVE_KEYWORDS_H ${GEN_DIR}/sensitive_keywords_generated.h)
+add_custom_command(
+  OUTPUT ${SENSITIVE_KEYWORDS_H}
+  COMMAND ${PYTHON3_EXE} ${CMAKE_SOURCE_DIR}/script/gen_sensitive_keywords_header.py ${SENSITIVE_KEYWORDS_H}
+  DEPENDS ${CMAKE_SOURCE_DIR}/script/gen_sensitive_keywords_header.py
+          ${CMAKE_SOURCE_DIR}/src/user/sensitive_paths.py
+          ${SENSITIVE_PATHS_YAML}
+  VERBATIM)
+add_custom_target(sensitive_keywords_header DEPENDS ${SENSITIVE_KEYWORDS_H})
+
 # vmlinux.h
 if(EXISTS ${CMAKE_SOURCE_DIR}/include/vmlinux.h)
   set(VMLINUX_DIR ${CMAKE_SOURCE_DIR}/include)
@@ -76,8 +91,8 @@ add_custom_target(kguard_skel DEPENDS ${SKEL_H})
 
 # 3. User-space monitor
 add_executable(monitor src/user/monitor.c)
-add_dependencies(monitor kguard_skel)
-target_include_directories(monitor PRIVATE ${CMAKE_SOURCE_DIR}/src/user ${LIBBPF_INCLUDE_DIRS})
+add_dependencies(monitor kguard_skel sensitive_keywords_header)
+target_include_directories(monitor PRIVATE ${CMAKE_SOURCE_DIR}/src/user ${GEN_DIR} ${LIBBPF_INCLUDE_DIRS})
 target_compile_options(monitor PRIVATE -O2 -g)
 target_link_libraries(monitor PRIVATE ${LIBBPF_LIBRARIES} ${ELF_LIB} ${Z_LIB} m)
 set_target_properties(monitor PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR})

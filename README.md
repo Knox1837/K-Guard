@@ -164,10 +164,15 @@ sudo ./monitor | python3 src/user/graphengine.py
 ```
 
 Every `FILE_OPEN` event from a PID with a registered intent is checked
-against `src/user/intent_validator.py`'s sensitive-path patterns (`.ssh/`,
-`/etc/shadow`, `.gnupg/`, `.env`, `credentials`). An unjustified sensitive
-open prints an `[INTENT_VIOLATION]` line to the console and marks the
-process node in the graph with `security_label: INTENT_VIOLATION`, you
+against the sensitive-path patterns in
+[`config/sensitive_paths.yaml`](config/sensitive_paths.yaml) — the single
+source of truth shared by the kernel-side monitor's keyword scan, the
+Section 3.6.3 intent validator, and the ML anomaly-detection features. It
+ships with patterns for SSH keys, `/etc/shadow`/`passwd`/`sudoers`, GPG
+keyrings, `.env` files, generic credential files, Kubernetes/Docker/npm/git
+credential stores, shell history, and `/proc/<pid>/environ`. An unjustified
+sensitive open prints an `[INTENT_VIOLATION]` line to the console and marks
+the process node in the graph with `security_label: INTENT_VIOLATION`, you
 can see it in the interactive graph or in `output/system_behavior_graph.gexf`.
 
 PIDs with no registered intent (i.e. not launched through IntentShim)
@@ -189,6 +194,11 @@ By default a violation is only reported (`audit`). Pass `--enforce` (or set
 sudo ./monitor | python3 src/user/graphengine.py --enforce kill
 # or: sudo ./monitor | KGUARD_ENFORCE=stop python3 src/user/graphengine_live.py
 ```
+
+Each pattern in `config/sensitive_paths.yaml` can also set its own
+`enforcement:` override (for example `.env` → `kill`, shell history →
+`audit`), applied per matched pattern when `--enforce`/`KGUARD_ENFORCE`
+isn't explicitly set.
 
 Both `graphengine.py` and `graphengine_live.py` support it. Each action is
 logged as `[ENFORCE] mode=... pid=... action=...` and stored on the process

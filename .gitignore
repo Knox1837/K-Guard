@@ -2,6 +2,10 @@
 vmlinux.h
 **/vmlinux.h
 
+# Ignore generated C headers (e.g. sensitive_keywords_generated.h) derived from
+# config/sensitive_paths.yaml by script/gen_sensitive_keywords_header.py
+generated/
+
 # Ignore compiled object binaries and skeletons
 *.o
 *.skel.h

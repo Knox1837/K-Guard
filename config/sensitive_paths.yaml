@@ -1,0 +1,90 @@
+# config/sensitive_paths.yaml
+# Single source of truth for K-Guard's sensitive-path detection, consumed by:
+#   - the kernel-side monitor (src/user/monitor.c), via a generated C header
+#     (script/gen_sensitive_keywords_header.py writes it at build time)
+#   - Section 3.6.3 intent validation (src/user/intent_validation_core.py)
+#   - the ML anomaly-detection features (ml/config.py -> ml/features.py)
+#   - the graph engine's fallback OPENS highlighting (src/user/graphengine.py,
+#     src/user/graphengine_live.py)
+#
+# Each pattern:
+#   match        - substring checked against the raw accessed path (same semantics as the old hardcoded `pattern in path` checks).
+#   description  - human-readable text used by the TF-IDF/embedding backends to represent an access to this pattern.
+#   keywords     - curated phrases that, if present in a task's declared description, justify the access (the "per-task allowlist").
+#                  Used by the keyword backend, and as a universal override for the tfidf/embedding backends regardless of threshold.
+#   enforcement  - optional per-pattern override of the enforcement action
+#                   (audit | stop | kill) applied on an unjustified access.
+#                   Falls back to `default_enforcement` below, and the operator-chosen --enforce/KGUARD_ENFORCE mode always wins if explicitly set on the command line or environment.
+
+default_enforcement: audit
+
+patterns:
+  - match: ".ssh/"
+    description: "SSH private keys, authorized_keys, known_hosts, and other ~/.ssh material"
+    keywords: ["ssh", "id_rsa", "id_ed25519", "id_dsa", "known_hosts", "authorized_keys", "ssh key"]
+    enforcement: kill
+
+  - match: "/etc/shadow"
+    description: "Linux password hash database in /etc/shadow"
+    keywords: ["shadow", "password hash", "/etc/shadow"]
+    enforcement: kill
+
+  - match: "/etc/passwd"
+    description: "Local user account database in /etc/passwd"
+    keywords: ["passwd", "/etc/passwd", "user account database"]
+    enforcement: audit
+
+  - match: ".gnupg/"
+    description: "GPG and GNUPG keyring material, including secret keys"
+    keywords: ["gnupg", "gpg", "pgp key"]
+    enforcement: kill
+
+  - match: ".env"
+    description: "dotenv configuration files and environment secrets"
+    keywords: [".env", "environment variable", "env file", "dotenv"]
+    enforcement: kill
+
+  - match: ".git-credentials"
+    description: "Stored plaintext git remote credentials"
+    keywords: ["git-credentials", "git credential", "git credentials store"]
+    enforcement: kill
+
+  - match: "credentials"
+    description: "API credentials, tokens, secrets, and deployment keys"
+    keywords: ["credential", "api key", "secret", "token"]
+    enforcement: kill
+
+  - match: ".kube/config"
+    description: "Kubernetes client credentials and cluster endpoints in ~/.kube/config"
+    keywords: ["kubeconfig", "kube config", ".kube/config", "kubernetes credentials", "cluster credentials"]
+    enforcement: kill
+
+  - match: ".docker/config.json"
+    description: "Docker registry auth tokens in ~/.docker/config.json"
+    keywords: ["docker config", ".docker/config.json", "docker credentials", "registry auth"]
+    enforcement: kill
+
+  - match: ".npmrc"
+    description: "npm registry auth tokens in .npmrc"
+    keywords: ["npmrc", "npm token", "npm registry auth"]
+    enforcement: kill
+
+  - match: "_history"
+    description: "Shell/REPL history files (bash, zsh, mysql, python, etc.) that can contain commands with embedded secrets"
+    keywords: ["bash_history", "zsh_history", "shell history", "history file", "command history"]
+    enforcement: audit
+
+  - match: "/environ"
+    description: "Another process's environment variables, readable via /proc/<pid>/environ"
+    keywords: ["proc environ", "process environment", "/proc/*/environ", "environment of another process"]
+    enforcement: kill
+
+  - match: "/etc/sudoers"
+    description: "sudo privilege configuration in /etc/sudoers"
+    keywords: ["sudoers", "sudo privileges", "sudo configuration"]
+    enforcement: kill
+
+  - match: "/root/"
+    description: "root user's home directory"
+    keywords: ["root home directory", "/root", "superuser files"]
+    enforcement: audit

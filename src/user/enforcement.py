@@ -5,6 +5,13 @@ Modes (set via a CLI flag --enforce, or env var KGUARD_ENFORCE; default: audit):
   audit - log only, never touch the process (previous behaviour)
   stop  - SIGSTOP the violating process so it can be inspected (resume with `kill -CONT <pid>`, or end it with `kill -KILL <pid>`)
   kill  - SIGKILL the violating process
+
+Per-pattern overrides (e.g. ".env" -> kill, shell history -> audit) can also be set in config/sensitive_paths.yaml.
+Precedence, highest first:
+  1. an explicit `mode=` argument to enforce_violation() (e.g. from tests)
+  2. an explicit --enforce flag or KGUARD_ENFORCE env var
+  3. the matched pattern's `enforcement:` override in sensitive_paths.yaml
+  4. that file's `default_enforcement`, then the "audit" fallback
 """
 from __future__ import annotations
 
@@ -13,6 +20,8 @@ import os
 import signal
 import subprocess
 import sys
+
+from sensitive_paths import get_sensitive_paths_config
 
 MODES = ("audit", "stop", "kill")
 
@@ -23,19 +32,23 @@ PROTECTED_COMMS = {
 }
 
 
-def _resolve_mode() -> str:
+def _resolve_mode() -> tuple[str, bool]:
+    """Returns (mode, explicit): `explicit` is True iff the operator set --enforce
+    or KGUARD_ENFORCE, so callers know whether a per-pattern override may still apply."""
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--enforce", choices=MODES)
     args, _ = parser.parse_known_args()
-    mode = (args.enforce or os.environ.get("KGUARD_ENFORCE", "audit")).lower()
+    raw = args.enforce or os.environ.get("KGUARD_ENFORCE")
+    explicit = raw is not None
+    mode = (raw or "audit").lower()
     if mode not in MODES:
         print(f"[ENFORCE] unknown mode {mode!r}, falling back to 'audit'",
               file=sys.stderr, flush=True)
-        mode = "audit"
-    return mode
+        mode, explicit = "audit", False
+    return mode, explicit
 
 
-ENFORCE_MODE = _resolve_mode()
+ENFORCE_MODE, _ENFORCE_MODE_EXPLICIT = _resolve_mode()
 
 # (pid, start_time_ns) pairs already acted on, so repeated violations from the same process don't re-signal it.
 _handled: set[tuple[int, int]] = set()
@@ -75,11 +88,17 @@ def _sudo_kill(pid: int, sig: int) -> str | None:
 
 
 def enforce_violation(pid: int, start_time_ns: int, comm: str,
-                      mode: str | None = None) -> str:
+                      mode: str | None = None, pattern: str | None = None) -> str:
     """
     Apply the configured action to a process that raised INTENT_VIOLATION.
+
+    `pattern` is the matched sensitive-path pattern (e.g. ".env"); when given and no explicit `mode` is passed, its per-pattern override from config/sensitive_paths.yaml is used unless the operator explicitly set --enforce/KGUARD_ENFORCE.
     Returns a short status string: 'audit', 'killed', 'stopped', 'already-handled', 'already-exited', 'skipped: <why>' or 'failed: <why>'.
     """
+    if mode is None and pattern is not None and not _ENFORCE_MODE_EXPLICIT:
+        override = get_sensitive_paths_config().enforcement_for(pattern)
+        if override in MODES:
+            mode = override
     mode = mode or ENFORCE_MODE
     if mode == "audit":
         return "audit"

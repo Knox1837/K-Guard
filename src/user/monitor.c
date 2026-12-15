@@ -11,6 +11,8 @@
 #include <arpa/inet.h>
 #include <time.h>
 #include "kguard.skel.h"
+// Single source of truth for sensitive-path keywords: config/sensitive_paths.yaml, compiled here via script/gen_sensitive_keywords_header.py (run by the build).
+#include "sensitive_keywords_generated.h"
 
 #define TYPE_EXEC         1
 #define TYPE_FORK         2
@@ -105,7 +107,6 @@ static double shannon_entropy(const char *s) {
     return entropy;
 }
 
-static const char *SENSITIVE_KEYWORDS[] = {"shadow", "passwd", "secret", "root", ".ssh", "id_rsa", "id_dsa", "etc/hosts", "bash_history", "config"}; //some sensitive keywords to check for in strings
 static int is_sensitive_str(const char *s) {
     for (size_t i = 0; i < sizeof(SENSITIVE_KEYWORDS) / sizeof(SENSITIVE_KEYWORDS[0]); i++) {
         if (strstr(s, SENSITIVE_KEYWORDS[i])) return 1;

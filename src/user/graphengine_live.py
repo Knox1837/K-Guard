@@ -13,6 +13,7 @@ import threading
 import networkx as nx
 from intent_validator import validate_open_event
 from enforcement import enforce_violation, ENFORCE_MODE
+from sensitive_paths import get_sensitive_paths_config
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = 'kguard-live-monitoring'
@@ -48,6 +49,10 @@ SENSITIVE_DIRECTORIES = {
     "/var/log/auth.log", "/var/log/secure", "/var/log/syslog",
     "/var/log/audit/", "/.ssh/"
 }
+
+# Sensitive-path keywords for the OPENS highlighting check below, loaded from config/sensitive_paths.yaml (the single source of truth shared with the kernel-side monitor and the intent-validation pipeline).
+_SENSITIVE_PATHS_CONFIG = get_sensitive_paths_config()
+SENSITIVE_KEYWORDS = tuple(_SENSITIVE_PATHS_CONFIG.flat_keywords())
 
 # Event type constants
 TYPE_EXEC = 1
@@ -207,7 +212,6 @@ def process_event(event):
         target = event.get("target", "unknown")
         fd = event.get("assigned_fd")
         
-        SENSITIVE_KEYWORDS = ("shadow", "passwd", "secret", "root", ".ssh", "credential")
         is_sensitive = (
             any(target.startswith(d) for d in SENSITIVE_DIRECTORIES)
             or any(kw in target for kw in SENSITIVE_KEYWORDS)
@@ -236,7 +240,7 @@ def process_event(event):
         violation = validate_open_event(pid, target, task_description)
         if violation is not None:
             # Level 1 enforcement: act first, annotate the graph after.
-            enforcement_action = enforce_violation(pid, start_time, comm)
+            enforcement_action = enforce_violation(pid, start_time, comm, pattern=violation.pattern)
             if not G.has_node(process_node_id):
                 G.add_node(process_node_id, type="process", comm=comm, pid=pid)
                 nodes_to_add.append(make_node_data(process_node_id, G.nodes[process_node_id]))

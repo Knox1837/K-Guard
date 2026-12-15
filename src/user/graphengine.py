@@ -8,6 +8,7 @@ from pyvis.network import Network
 from graph import NODE_COUNT_HISTORY_FILE, export_interactive_graph
 from intent_validator import validate_open_event
 from enforcement import enforce_violation, ENFORCE_MODE
+from sensitive_paths import get_sensitive_paths_config
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 OUTPUT_DIR = BASE_DIR / "output"
@@ -43,6 +44,10 @@ SENSITIVE_DIRECTORIES = {
     "/var/log/audit/",
     "/.ssh/" 
 }
+
+# Sensitive-path keywords for the OPENS highlighting check below, loaded from config/sensitive_paths.yaml (the single source of truth shared with the kernel-side monitor and the intent-validation pipeline).
+_SENSITIVE_PATHS_CONFIG = get_sensitive_paths_config()
+SENSITIVE_KEYWORDS = tuple(_SENSITIVE_PATHS_CONFIG.flat_keywords())
 
 TYPE_EXEC = 1
 TYPE_FORK = 2
@@ -149,7 +154,6 @@ try:
                 target = event.get("target", "unknown")
                 fd = event.get("assigned_fd")
                 
-                SENSITIVE_KEYWORDS = ("shadow", "passwd", "secret", "root", ".ssh", "credential")
                 is_sensitive = (
                     any(target.startswith(d) for d in SENSITIVE_DIRECTORIES)
                     or any(kw in target for kw in SENSITIVE_KEYWORDS)
@@ -170,7 +174,7 @@ try:
                 violation = validate_open_event(pid, target, task_description)
                 if violation is not None:
                     # Level 1 enforcement: act first, annotate the graph after.
-                    enforcement_action = enforce_violation(pid, start_time, comm)
+                    enforcement_action = enforce_violation(pid, start_time, comm, pattern=violation.pattern)
                     if not G.has_node(process_node_id):
                         G.add_node(process_node_id, type="process", comm=comm, pid=pid)
 

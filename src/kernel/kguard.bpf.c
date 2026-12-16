@@ -353,20 +353,39 @@ int handle_openat_exit(struct trace_event_raw_sys_exit *ctx) {
 }
 
 // 3. PROCESS FORK/CLONE
-SEC("tracepoint/sched/sched_process_fork")
-int handle_fork(struct trace_event_raw_sched_process_fork *ctx) {
-    unsigned int child_pid = ctx->child_pid;
+// FIX: this used to be a classic tracepoint, whose context only carries the
+// child's PID, so the child's real start_time was unknowable here. User space
+// then built the child's graph node ID from the PARENT's start_time, which never
+// matched the ID used by the child's own later events (EXEC/OPEN/...), leaving a
+// ghost node and breaking the causal chain used for root-cause attribution.
+// tp_btf hands us the real task_struct pointers (kernel 5.5+ with BTF, which this
+// project already requires for CO-RE), so we can read the child's true start_time
+// and ship it in arg1. start_time is assigned in copy_process(), before
+// sched_process_fork fires, and it does not change on exec().
+SEC("tp_btf/sched_process_fork")
+int BPF_PROG(handle_fork, struct task_struct *parent, struct task_struct *child) {
+    unsigned int child_pid  = BPF_CORE_READ(child, pid);
+    unsigned int child_tgid = BPF_CORE_READ(child, tgid);
+
+    // sched_process_fork also fires for new THREADS (clone with CLONE_THREAD),
+    // where child->pid is a TID. Every other event reports the TGID as "pid", so
+    // a thread's TID never matches any process node. Threads are not graph nodes:
+    // skip them (this also keeps TIDs out of active_kernel_pids for the CLC).
+    if (child_pid != child_tgid) return 0;
+
+    unsigned long long child_start = BPF_CORE_READ(child, start_time);
     unsigned long long ts = bpf_ktime_get_ns();
 
     // Insert the newly created child PID into out CLC validation map
     bpf_map_update_elem(&active_kernel_pids, &child_pid, &ts, BPF_ANY);
-    
+
     struct event_t *e = bpf_ringbuf_reserve(&rb, sizeof(*e), 0);
     if (!e) return 0;
 
-    fill_common_context(e, TYPE_FORK);
-    
-    e->retval = ctx->child_pid; 
+    fill_common_context(e, TYPE_FORK);   // pid/start_time_ns here describe the PARENT (current task)
+
+    e->retval = child_pid;
+    e->arg1 = child_start;               // child's true start_time_ns -> child node ID (pid, start_time)
     bpf_get_current_comm(&e->comm, sizeof(e->comm));
 
     bpf_ringbuf_submit(e, 0);
@@ -376,7 +395,17 @@ int handle_fork(struct trace_event_raw_sched_process_fork *ctx) {
 // 4. PROCESS TERMINATION
 SEC("tracepoint/sched/sched_process_exit")
 int handle_exit(struct trace_event_raw_sched_process_template *ctx) {
-    unsigned int pid = bpf_get_current_pid_tgid() >> 32;
+    unsigned long long pid_tgid = bpf_get_current_pid_tgid();
+    unsigned int pid = pid_tgid >> 32;
+    unsigned int tid = (unsigned int)pid_tgid;
+
+    // FIX: this fires for every exiting THREAD, but a worker thread ending does
+    // not mean its process ended. Previously that deleted the live process from
+    // active_kernel_pids (blinding the CLC) and marked it "terminated" in the
+    // graph. Only the thread-group leader's exit counts as process exit.
+    // (Edge case: a leader that exits while sibling threads keep running is still
+    // treated as the process exiting.)
+    if (pid != tid) return 0;
 
     // Delete the exiting PID from the CLC validation map
     bpf_map_delete_elem(&active_kernel_pids, &pid);

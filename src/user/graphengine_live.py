@@ -188,7 +188,10 @@ def process_event(event):
     # 2. FORK HANDLING
     elif type_id == TYPE_FORK:
         child_pid = event.get("child_pid")
-        child_node_id = (child_pid, start_time)
+        # Child's TRUE start time from the kernel (matches the ID its own later events use);
+        # parent's start_time is only a fallback for logs from an older monitor build.
+        child_start_time = event.get("child_start_time_ns") or start_time
+        child_node_id = (child_pid, child_start_time)
         
         if not G.has_node(process_node_id):
             G.add_node(process_node_id, type="process", comm=comm, pid=pid)

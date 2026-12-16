@@ -6,6 +6,7 @@ import os
 import pty
 import subprocess
 import argparse
+import sys
 
 
 def run_reverse_shell_sim(target_ip, target_port):

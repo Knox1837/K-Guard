@@ -311,15 +311,15 @@ static int handle_event(void *ctx, void *data, size_t sz) {
             break;
         case TYPE_FORK: {
             unsigned int child_pid = (unsigned int)e->retval;
-            // char child_id[64]; //childs true start time is not knowable as kernel only reports it later so we use a placeholder from parents start time(ns)
-            
-            // snprintf(child_id, sizeof(child_id), "proc_%u_%llu", child_pid, e->start_time_ns);
+            // The kernel (tp_btf/sched_process_fork) now reports the child's TRUE start_time_ns in arg1,
+            // so the child's entry is keyed identically to every later event from that child.
+            // arg1 == 0 only if an older BPF object is in use; fall back to the parent's start time.
+            unsigned long long child_start = e->arg1 ? e->arg1 : e->start_time_ns;
 
             if (proc_stats) {
                 proc_stats->out_degree++;
-                // update_node_features(proc_stats, child_id); //this can cause highnanosecond strings from polluting max_entropy and max_len
             }
-            struct pid_degree_t *child_stats = get_or_create_pid_entry(child_pid, e->start_time_ns);
+            struct pid_degree_t *child_stats = get_or_create_pid_entry(child_pid, child_start);
             if (child_stats) child_stats->in_degree++;
             break;
         }
@@ -396,8 +396,8 @@ static int handle_event(void *ctx, void *data, size_t sz) {
             }
             break;
         case TYPE_FORK:
-            printf("\"event\": \"FORK\", \"pid\": %u, \"ppid\": %u, \"comm\": \"%s\", \"child_pid\": %lld}\n",
-                   e->pid, e->ppid, e->comm, e->retval);
+            printf("\"event\": \"FORK\", \"pid\": %u, \"ppid\": %u, \"comm\": \"%s\", \"child_pid\": %lld, \"child_start_time_ns\": %llu}\n",
+                   e->pid, e->ppid, e->comm, e->retval, e->arg1);
             break;
         case TYPE_EXIT:
             printf("\"event\": \"EXIT\", \"pid\": %u, \"comm\": \"%s\", \"exit_code\": %lld}\n",

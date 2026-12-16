@@ -35,6 +35,8 @@ class SensitivePattern:
 class SensitivePathsConfig:
     patterns: tuple[SensitivePattern, ...]
     default_enforcement: Optional[str] = None
+    # Substrings of paths that are never worth recording as a sensitive OPEN (e.g. compiled bytecode).
+    ignore_paths: tuple[str, ...] = ()
 
     def pattern_for(self, path: str) -> Optional[SensitivePattern]:
         """Return the first pattern whose `match` is a substring of `path`, or None."""
@@ -54,6 +56,17 @@ class SensitivePathsConfig:
         if pattern and pattern.enforcement:
             return pattern.enforcement
         return self.default_enforcement
+
+    def flat_matches(self) -> list[str]:
+        """De-duplicated list of the `match` substrings ONLY. Use this when matching against file
+        PATHS (graph-engine OPENS highlighting, ML features, the generated C table). `keywords` are
+        words from a task's declared description that justify an access ("token", "ssh", "dotenv");
+        matching them against raw paths flags harmless files like asttokens/ or secrets.pyc."""
+        return list(dict.fromkeys(p.match for p in self.patterns))
+
+    def is_ignored(self, path: str) -> bool:
+        """True if `path` contains one of the `ignore_paths` substrings."""
+        return bool(path) and any(frag in path for frag in self.ignore_paths)
 
     def flat_keywords(self) -> list[str]:
         """De-duplicated flat list of every match + keyword, for substring-only
@@ -79,6 +92,7 @@ def _parse(raw: dict) -> SensitivePathsConfig:
     return SensitivePathsConfig(
         patterns=patterns,
         default_enforcement=str(default_enforcement).lower().strip() if default_enforcement else None,
+        ignore_paths=tuple(str(x) for x in raw.get("ignore_paths", ()) or ()),
     )
 
 @lru_cache(maxsize=None)

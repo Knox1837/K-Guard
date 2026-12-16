@@ -13,8 +13,8 @@ if str(_USER_SRC) not in sys.path:
 
 from sensitive_paths import get_sensitive_paths_config  # noqa: E402
 
-# Sensitive keywords considered sensitive, loaded from config/sensitive_paths.yaml (the single source of truth shared with the kernel-side monitor and the intent-validation pipeline) rather than hardcoded here.
-SENSITIVE_KEYWORDS = get_sensitive_paths_config().flat_keywords()
+# Sensitive keywords considered sensitive, loaded from config/sensitive_paths.yaml (the single source of truth shared with the kernel-side monitor and the intent-validation pipeline) rather than hardcoded here. Only the path `match` substrings are used (not the task-description `keywords`).
+SENSITIVE_KEYWORDS = get_sensitive_paths_config().flat_matches()
 
 # Ports considered "well known"
 # expected for outbound traffic

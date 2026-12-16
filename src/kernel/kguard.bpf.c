@@ -222,7 +222,7 @@ static __always_inline void fill_common_context(struct event_t *e, unsigned int 
 
     struct task_struct *real_parent = BPF_CORE_READ(task, real_parent);
     e->ppid = BPF_CORE_READ(real_parent, tgid);
-    e->start_time_ns = BPF_CORE_READ(task, start_time);
+    e->start_time_ns = BPF_CORE_READ(task, group_leader, start_time);
 
     bpf_get_current_comm(&e->comm, sizeof(e->comm));
 }

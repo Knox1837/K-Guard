@@ -18,6 +18,13 @@
 
 default_enforcement: audit
 
+# Paths that are never recorded as a sensitive OPEN by the graph engine's fallback highlighting, even if
+# they contain a `match` substring (e.g. ".../__pycache__/environment.cpython-314.pyc" contains "/environ").
+# This does NOT affect intent validation or enforcement. Keep it short: anything listed here is a blind
+# spot an attacker could use, so only add paths that no real secret would live under.
+ignore_paths:
+  - "/__pycache__/"
+
 patterns:
   - match: ".ssh/"
     description: "SSH private keys, authorized_keys, known_hosts, and other ~/.ssh material"

@@ -3,6 +3,7 @@
 Live WebSocket-based graph engine for real-time security monitoring
 Streams events from monitor.c to connected browser clients instantly
 """
+import os
 import sys
 import json
 import time
@@ -52,7 +53,22 @@ SENSITIVE_DIRECTORIES = {
 
 # Sensitive-path keywords for the OPENS highlighting check below, loaded from config/sensitive_paths.yaml (the single source of truth shared with the kernel-side monitor and the intent-validation pipeline).
 _SENSITIVE_PATHS_CONFIG = get_sensitive_paths_config()
-SENSITIVE_KEYWORDS = tuple(_SENSITIVE_PATHS_CONFIG.flat_keywords())
+# Path `match` substrings only: the YAML's `keywords` are task-description phrases (for intent validation), not path patterns.
+SENSITIVE_KEYWORDS = tuple(_SENSITIVE_PATHS_CONFIG.flat_matches())
+
+# The monitor traces the whole machine, including this engine reading its output. Don't record our own
+# opens, nor opens inside K-Guard's own output/logs folders, as "sensitive" (that's pure self-noise).
+SELF_PID = os.getpid()
+_PROJECT_DIR = Path(__file__).resolve().parents[2]
+_OWN_DIR_PREFIXES = (str(_PROJECT_DIR / "output") + "/", str(_PROJECT_DIR / "logs") + "/")
+
+
+def _is_benign_open(pid, target):
+    return (
+        pid == SELF_PID
+        or target.startswith(_OWN_DIR_PREFIXES)
+        or _SENSITIVE_PATHS_CONFIG.is_ignored(target)
+    )
 
 # Event type constants
 TYPE_EXEC = 1
@@ -218,7 +234,7 @@ def process_event(event):
         is_sensitive = (
             any(target.startswith(d) for d in SENSITIVE_DIRECTORIES)
             or any(kw in target for kw in SENSITIVE_KEYWORDS)
-        )
+        ) and not _is_benign_open(pid, target)
         
         if is_sensitive:
             if not G.has_node(process_node_id):

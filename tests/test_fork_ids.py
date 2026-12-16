@@ -31,6 +31,7 @@ from provenance import find_root_cause  # noqa: E402
 def _run_engine(tmp_path, events):
     shutil.copytree(REPO / "src" / "user", tmp_path / "src" / "user",
                     ignore=shutil.ignore_patterns("__pycache__", "*.skel.h"))
+    shutil.copytree(REPO / "config", tmp_path / "config")      # engine loads config/sensitive_paths.yaml at start-up
     proc = subprocess.Popen(
         [sys.executable, str(tmp_path / "src" / "user" / "graphengine.py")],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,

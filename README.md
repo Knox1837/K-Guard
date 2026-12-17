@@ -261,3 +261,34 @@ The current run emits its report to `benchmarks/intent_aware/results/` and
 persists backend thresholds under `benchmarks/intent_aware/artifacts/`.
 `sentence-transformers` is only needed if you want the embedding backend
 to run; the keyword backend remains the zero-config default.
+
+## Adaptive attacker / mimicry-gadget benchmark
+
+`script/exfil.py` is a naive attacker: read a secret, then immediately connect out on an
+arbitrary port. `benchmarks/mimicry/` asks whether an attacker who knows how K-Guard's ML
+layer works (`ml/features.py`, `ml/config.py`) can stay undetected while still exfiltrating
+the same secret. It builds synthetic provenance graphs for four composable gadgets — delaying
+past the read-then-connect window, using a well-known port, never opening the real sensitive
+path directly, and splitting the read and the connect across a forked child — and scores each
+combination with the exact ensemble vote `ml/detector.py` uses live. See the module docstring
+in `benchmarks/mimicry/adaptive_attacker.py` for the full threat model and
+why K-Guard isn't vulnerable to the graph-flooding mimicry attacks the gadgets are usually
+associated with.
+
+```bash
+python3 benchmarks/mimicry/adaptive_attacker.py
+```
+
+This writes `benchmarks/mimicry/results/mimicry_benchmark_results.md` (and a `.json`
+alongside it). `tests/test_mimicry_gadgets.py` pins the headline findings as a regression test
+against the shipped `ml/models/baseline_model.joblib`.
+
+`script/adaptive_exfil.py` is the live, on-host counterpart: run it instead of `script/exfil.py`
+against a real capture to validate the benchmark's findings end to end, e.g.
+
+```bash
+python3 script/adaptive_exfil.py --ip <custom_IP> --port 443 --delay 6 --stage --split
+```
+
+`--delay`, `--port`, `--stage`, and `--split` toggle the timing, port, path-obfuscation, and
+process-split gadgets respectively and can be combined freely.

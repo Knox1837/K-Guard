@@ -31,3 +31,13 @@ build/
 compile_commands.json
 .cache/
 .clangd
+
+# Benchmark-generated reports/notes (regenerate by re-running the benchmark script)
+benchmarks/*/results/
+**/DESIGN.md
+
+# Test tooling cache
+.pytest_cache/
+
+# OS cruft
+.DS_Store

@@ -79,6 +79,29 @@ Models are saved under `ml/models/`. A new run only replaces the active
 `baseline_model.joblib` if it's at least as good as the current one;
 `--force` overrides that check.
 
+### 3. Tune the thresholds (optional, recommended before training)
+
+`ml.train` works with defaults, but it will use tuned values if these files exist
+(`ml/if_best_params.json`, `ml/lof_best_params.json`, `ml/dbscan_best_params.json`):
+
+```bash
+python3 -m ml.tune_if
+python3 -m ml.tune_lof
+python3 -m ml.tune_dbscan
+python3 -m ml.train --force     # retrain with the tuned values
+```
+
+Each tuner repeatedly splits your clean sessions into train / calibration / evaluation
+(by *session*), sets the alert threshold on the calibration sessions exactly as `train.py`
+does, and measures the false-positive rate on evaluation sessions the threshold has never
+seen. It picks the setting with the best attack recall whose mean FPR stays under
+`--fpr-budget` (default 2%).
+
+* Without `--attack-dir`, recall is measured on *synthetic* attack-like rows. That is only a
+  sanity check. For a meaningful number, capture graphs while running `script/exfil.py` /
+  `script/revsh.py`, put the `.gexf` files in a folder, and pass `--attack-dir <folder>`.
+* Use `--dry-run` to preview without writing. Expect noisy results with fewer than ~6 sessions.
+
 ### Full test run (capture → attack → detect)
 
 Run these **sequentially**, each in its own terminal:

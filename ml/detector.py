@@ -35,20 +35,19 @@ def load_model(path: Path = MODEL_PATH):
     bundle = joblib.load(path)
     return bundle["model"], bundle.get("lof_model"), bundle.get("dbscan_model"), bundle["meta"]
 
-def run_detection(G: nx.DiGraph):
-    """Runs the ML anomaly detector on the given causal provenance graph and prints a report of any anomalies found"""
-    X, node_list, feature_names = extract_features(G)
-    print(f"Advanced data matrix prepared. Evaluated {X.shape[0]} footprints "
-          f"with {X.shape[1]} metrics each: {feature_names}")
+MIN_VOTES = 2
 
-    if X.shape[0] == 0:
-        print("No process nodes found in graph")
-        return
 
-    clf, lof, dbscan, meta = load_model()
+def score_ensemble(X: np.ndarray, clf, lof, dbscan, meta: dict, min_votes: int = MIN_VOTES) -> dict:
+    """
+    Runs the same IsolationForest + LOF + DBSCAN majority-vote logic used at detection time
+    against an arbitrary feature matrix X. Shared by run_detection() (live/offline captures)
+    and benchmarks/mimicry/ (synthetic evasion graphs), so both use one definition of "detected".
+
+    Returns a dict with per-model scores/predictions, the vote_count per row, and the final
+    ensemble `predictions` (-1 anomalous, 1 benign).
+    """
     threshold = meta["threshold"]
-    print(f"Using baseline model trained {meta['trained_at']} "
-          f"(threshold={threshold:.4f}, target FPR={meta['threshold_fpr_target']:.2%})")
     scores = clf.decision_function(X)
     if_predictions = np.where(scores < threshold, -1, 1)
 
@@ -71,8 +70,43 @@ def run_detection(G: nx.DiGraph):
         + (lof_predictions == -1).astype(int)
         + (dbscan_predictions == -1).astype(int)
     )
-    MIN_VOTES = 2
-    predictions = np.where(vote_count >= MIN_VOTES, -1, 1)
+    predictions = np.where(vote_count >= min_votes, -1, 1)
+    return {
+        "if_scores": scores,
+        "if_predictions": if_predictions,
+        "lof_scores": lof_scores,
+        "lof_predictions": lof_predictions,
+        "dbscan_scores": dbscan_scores,
+        "dbscan_predictions": dbscan_predictions,
+        "vote_count": vote_count,
+        "predictions": predictions,
+        "min_votes": min_votes,
+    }
+
+
+def run_detection(G: nx.DiGraph):
+    """Runs the ML anomaly detector on the given causal provenance graph and prints a report of any anomalies found"""
+    X, node_list, feature_names = extract_features(G)
+    print(f"Advanced data matrix prepared. Evaluated {X.shape[0]} footprints "
+          f"with {X.shape[1]} metrics each: {feature_names}")
+
+    if X.shape[0] == 0:
+        print("No process nodes found in graph")
+        return
+
+    clf, lof, dbscan, meta = load_model()
+    threshold = meta["threshold"]
+    print(f"Using baseline model trained {meta['trained_at']} "
+          f"(threshold={threshold:.4f}, target FPR={meta['threshold_fpr_target']:.2%})")
+
+    result = score_ensemble(X, clf, lof, dbscan, meta)
+    scores = result["if_scores"]
+    if_predictions = result["if_predictions"]
+    lof_scores = result["lof_scores"]
+    lof_predictions = result["lof_predictions"]
+    dbscan_scores = result["dbscan_scores"]
+    dbscan_predictions = result["dbscan_predictions"]
+    predictions = result["predictions"]
 
     print("\nK-GUARD ML CONTENT-AWARE THREAT REPORT")
     mttrc_samples = []

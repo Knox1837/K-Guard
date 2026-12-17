@@ -8,8 +8,10 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <arpa/inet.h>
 #include <time.h>
+#include <errno.h>
 #include "kguard.skel.h"
 // Single source of truth for sensitive-path keywords: config/sensitive_paths.yaml, compiled here via script/gen_sensitive_keywords_header.py (run by the build).
 #include "sensitive_keywords_generated.h"
@@ -692,6 +694,13 @@ int main(void) {
 
     time_t raw_time = time(NULL);
     struct tm *time_info = localtime(&raw_time);
+
+    // Ensure ./logs exists so a fresh checkout doesn't fail on the first run just
+    // because the (gitignored) logs/ directory hasn't been created yet.
+    if (mkdir("./logs", 0755) != 0 && errno != EEXIST) {
+        fprintf(stderr, "Failed to create ./logs directory: %s\n", strerror(errno));
+        return 1;
+    }
 
     char filepath[256];
     snprintf(filepath, sizeof(filepath), "./logs/session_%04d_%02d_%02d_%02d_%02d_%02d.jsonl",

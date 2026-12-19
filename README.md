@@ -236,6 +236,56 @@ owned by its own user unless it runs as root or `KGUARD_ENFORCE_SUDO=1` is set
 
 Unit tests (no root or eBPF needed): `python3 -m pytest tests/test_enforcement.py`
 
+#### Level 2: kernel-side enforcement (prevents the open)
+
+Level 1 acts after the `open()` has succeeded. Level 2 refuses it from inside the kernel:
+
+```bash
+sudo ./monitor --kernel-enforce deny | python3 src/user/graphengine.py
+```
+
+| `--kernel-enforce` | Behaviour |
+|---|---|
+| `off` (default) | Monitoring only |
+| `audit` | Emit `FILE_DENY` events (`action: audit`) for would-be denials, never block |
+| `deny` | `lsm/file_open` returns `-EPERM`; the process never gets a file descriptor |
+| `deny-kill` | `-EPERM` plus `SIGKILL` of the opener |
+| `auto` | `deny` if BPF LSM is active, otherwise the weaker tracepoint `SIGKILL` fallback |
+
+Also settable with `KGUARD_KERNEL_ENFORCE`. `deny`/`deny-kill` refuse to start if BPF LSM is not
+active, so hard enforcement never degrades silently; `auto` prints which level it picked.
+
+**Requirements for `deny`:** kernel >= 5.17 with `CONFIG_BPF_LSM=y` and `bpf` in the boot-time LSM list
+(`lsm=landlock,lockdown,yama,integrity,apparmor,bpf` on the kernel command line; check with
+`cat /sys/kernel/security/lsm`).
+
+**How the decision is made.** The kernel cannot judge a task description, so user space precomputes it:
+`IntentShim.run()` writes, for the child PID, a bitmask of the sensitive patterns the task *justifies*
+into the `intent_allow` map (same validator as Level 1). The hook resolves the opened file with
+`bpf_d_path` (symlinks and relative paths are resolved), matches it against the patterns in
+`config/sensitive_paths.yaml` whose `enforcement` is `deny` or `kill`, and returns `-EPERM` if a matched
+pattern is not in the mask. Scope and safety properties:
+
+* Only PIDs registered through IntentShim are ever touched. No `intent_allow` entry means no enforcement.
+* Paths containing `ignore_paths` / `kernel_ignore_paths` fragments (`__pycache__`, `site-packages`, ...)
+  are never denied, so a pattern like `credentials` cannot break a Python `import`.
+* Failures fail open: a path longer than 255 bytes, or an `intent_allow` write that failed (the shim
+  warns), results in the open being allowed.
+* Denials appear as `[ENFORCE] kernel denied: ...` and mark the process node `INTENT_VIOLATION`
+  with `enforcement_action: kernel-denied`.
+
+Switch modes at runtime, without restarting (0 = audit, 1 = deny, 2 = deny-kill):
+
+```bash
+sudo bpftool map update name kguard_cfg key 0 0 0 0 value 0 0 0 0 0 0 0 0   # back to audit
+```
+
+**Known limits** (path matching, not file identity): a hard link to a secret created under an unrelated
+path is not recognised, children of an IntentShim process are not covered unless registered themselves,
+and the no-LSM fallback acts after the open and sees only the raw path string. Inode-based deny entries
+and intent inheritance across `fork` are the natural next hardening steps.
+
+
 ### Try it without root/eBPF
 
 `src/user/intent_validator.py` is pure Python with no kernel dependency

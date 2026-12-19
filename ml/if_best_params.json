@@ -1,0 +1,63 @@
+{
+  "threshold_fpr": 0.01,
+  "tuned_at": "2026-12-18T12:27:08.988988+00:00",
+  "actual_fpr": 0.015522686057237944,
+  "actual_fpr_std": 0.020791796812629264,
+  "recall": 0.3853333333333334,
+  "probe_source": "synthetic",
+  "budget_met": true,
+  "fpr_budget": 0.02,
+  "split_mode": "session",
+  "n_sessions": 6,
+  "n_rows": 550,
+  "repeats": 20,
+  "dedupe_max_copies": 1,
+  "seed": 42,
+  "grid": [
+    {
+      "param": null,
+      "threshold_fpr": 0.005,
+      "eval_fpr_mean": 0.013440746257906842,
+      "eval_fpr_std": 0.019801396603433778,
+      "recall_mean": 0.31466666666666665,
+      "folds_used": 20,
+      "folds_failed": 0
+    },
+    {
+      "param": null,
+      "threshold_fpr": 0.01,
+      "eval_fpr_mean": 0.015522686057237944,
+      "eval_fpr_std": 0.020791796812629264,
+      "recall_mean": 0.3853333333333334,
+      "folds_used": 20,
+      "folds_failed": 0
+    },
+    {
+      "param": null,
+      "threshold_fpr": 0.02,
+      "eval_fpr_mean": 0.021559978709822666,
+      "eval_fpr_std": 0.018017086726230376,
+      "recall_mean": 0.5626666666666666,
+      "folds_used": 20,
+      "folds_failed": 0
+    },
+    {
+      "param": null,
+      "threshold_fpr": 0.03,
+      "eval_fpr_mean": 0.03093812359016635,
+      "eval_fpr_std": 0.021788187329331566,
+      "recall_mean": 0.6163333333333334,
+      "folds_used": 20,
+      "folds_failed": 0
+    },
+    {
+      "param": null,
+      "threshold_fpr": 0.05,
+      "eval_fpr_mean": 0.04746551567203072,
+      "eval_fpr_std": 0.03154146823098167,
+      "recall_mean": 0.7173333333333332,
+      "folds_used": 20,
+      "folds_failed": 0
+    }
+  ]
+}

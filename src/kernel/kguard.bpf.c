@@ -26,6 +26,7 @@ char _license[] SEC("license") = "GPL";
 #define TYPE_MODULE_LOAD   16  // init_module()/finit_module() — kernel module load (rootkit territory)
 #define TYPE_MODULE_UNLOAD 17  // delete_module()
 #define TYPE_RAW_SOCKET    18  // socket(..., SOCK_RAW, ...) — packet crafting/sniffing
+#define TYPE_FILE_DENY     19  // Level 2: sensitive open denied / killed (or would have been, in audit mode)
 
 // Since tcp_close() is only ever called for TCP sockets, we can hardcode the protocol number which is 6 for TCP.
 #define IPPROTO_TCP_VAL   6
@@ -193,6 +194,114 @@ struct {
     __type(value, struct intent_val_t); // Value: declared task description
 } intent_map SEC(".maps");
 
+// Level 2 enforcement: kernel-side deny (lsm/file_open) with a tracepoint fallback.
+//
+// The kernel cannot judge whether a task "justifies" a file, so that decision stays in user space:
+// IntentShim precomputes, per registered PID, a bitmask of the deniable patterns the task justifies and writes it to `intent_allow`. The kernel only does the mechanical part: resolve the opened file's path, match it against the pattern table, and refuse if a matched pattern's bit is not set.
+// A PID with no `intent_allow` entry is never touched (same scoping as the intent pipeline).
+#define KG_MAX_PATS     32
+#define KG_PAT_LEN      48
+#define KG_PATH_MAX     256
+#define KG_KIND_DENY    1
+#define KG_KIND_IGNORE  2
+
+#define KG_MODE_AUDIT      0  // emit a FILE_DENY event (action=0), allow the open
+#define KG_MODE_DENY       1  // return -EPERM from the open
+#define KG_MODE_DENY_KILL  2  // -EPERM and SIGKILL the opener
+
+#define KG_ACT_AUDIT        0
+#define KG_ACT_DENIED       1
+#define KG_ACT_DENIED_KILL  2
+#define KG_ACT_KILLED_TP    3  // fallback path: file was already opened, process killed before it can use it
+
+#define KG_EPERM    1
+#define KG_SIGKILL  9
+
+// Runtime-switchable config (user space writes, kernel reads): bpftool map update name kguard_cfg key 0 0 0 0 value <mode> 0 0 0 <fallback> 0 0 0
+struct kg_cfg_t {
+    u32 mode;            // KG_MODE_*
+    u32 use_tp_fallback; // 1 = no BPF LSM: enforce from sys_exit_openat instead (weaker, see handle_openat_exit)
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, u32);
+    __type(value, struct kg_cfg_t);
+} kguard_cfg SEC(".maps");
+
+struct kg_pat_t {
+    char s[KG_PAT_LEN];
+    u32 len;   // 0 = unused slot
+    u32 kind;  // KG_KIND_*
+    u32 idx;   // KG_KIND_DENY: bit index in the intent_allow mask
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, KG_MAX_PATS);
+    __type(key, u32);
+    __type(value, struct kg_pat_t);
+} kg_pats SEC(".maps");
+
+// PID -> bitmask of deniable patterns the task justifies (bit set = access allowed). Written by IntentShim.
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 4096);
+    __type(key, u32);
+    __type(value, u64);
+} intent_allow SEC(".maps");
+
+// Padded so a pattern compare that starts inside the path can never run past the buffer.
+struct kg_path_t {
+    char path[KG_PATH_MAX + KG_PAT_LEN];
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, u32);
+    __type(value, struct kg_path_t);
+} kg_path_scratch SEC(".maps");
+
+struct kg_scan_ctx {
+    u64 hit_mask;   // deny patterns found in the path
+    u32 ignored;    // an ignore fragment was found
+};
+
+// bpf_loop callback: try every pattern at path offset `pos`. Stops at the end of the string.
+static long kg_scan_pos(u64 pos, void *data) {
+    struct kg_scan_ctx *c = data;
+    u32 zero = 0;
+    struct kg_path_t *sp = bpf_map_lookup_elem(&kg_path_scratch, &zero);
+    if (!sp || pos >= KG_PATH_MAX) return 1;
+    if (sp->path[pos] == '\0') return 1;
+
+    for (u32 j = 0; j < KG_MAX_PATS; j++) {
+        struct kg_pat_t *p = bpf_map_lookup_elem(&kg_pats, &j);
+        if (!p) return 1;
+        u32 len = p->len;
+        if (len == 0 || len > KG_PAT_LEN) continue;
+        if (sp->path[pos] != p->s[0]) continue;  // cheap first-byte reject
+
+        int ok = 1;
+        for (u32 k = 1; k < KG_PAT_LEN; k++) {
+            if (k >= len) break;
+            if (sp->path[(pos + k) & 0x1ff] != p->s[k]) { ok = 0; break; }
+        }
+        if (!ok) continue;
+        if (p->kind == KG_KIND_IGNORE) c->ignored = 1;
+        else if (p->kind == KG_KIND_DENY && p->idx < 64) c->hit_mask |= (1ULL << p->idx);
+    }
+    return 0;
+}
+
+// Scans kg_path_scratch (already filled) and returns the mask of matched deny patterns NOT justified by `allow`; 0 means the open is fine.
+static __always_inline u64 kg_unjustified_mask(u64 allow) {
+    struct kg_scan_ctx c = {};
+    bpf_loop(KG_PATH_MAX, kg_scan_pos, &c, 0);
+    if (c.ignored) return 0;
+    return c.hit_mask & ~allow;
+}
+
+
 // Inline helper to gather the base-level container and security context metrics
 static __always_inline void fill_common_context(struct event_t *e, unsigned int type) {
     unsigned long long pid_tgid = bpf_get_current_pid_tgid();
@@ -225,6 +334,49 @@ static __always_inline void fill_common_context(struct event_t *e, unsigned int 
     e->start_time_ns = BPF_CORE_READ(task, group_leader, start_time);
 
     bpf_get_current_comm(&e->comm, sizeof(e->comm));
+}
+
+static __always_inline void kg_emit_deny(u32 action, u64 mask, const char *path) {
+    struct event_t *e = bpf_ringbuf_reserve(&rb, sizeof(*e), 0);
+    if (!e) return;
+    fill_common_context(e, TYPE_FILE_DENY);
+    e->arg1 = action;
+    e->arg2 = mask;
+    bpf_probe_read_kernel_str(e->filename, sizeof(e->filename), path);
+    bpf_ringbuf_submit(e, 0);
+}
+
+// Level 2a: BPF LSM hook. Runs INSIDE open(), so returning -EPERM means the open never happens.
+// Needs CONFIG_BPF_LSM=y and "bpf" in the boot-time `lsm=` list (monitor checks /sys/kernel/security/lsm and leaves this program unloaded when it is missing, since a loaded-but-inactive hook enforces nothing).
+SEC("lsm/file_open")
+int BPF_PROG(kguard_file_open, struct file *file, int ret) {
+    if (ret) return ret;  // another LSM already refused; keep its verdict
+
+    u32 pid = bpf_get_current_pid_tgid() >> 32;
+    u64 *allow = bpf_map_lookup_elem(&intent_allow, &pid);
+    if (!allow) return 0;  // not an intent-registered process: out of scope
+
+    u32 zero = 0;
+    struct kg_cfg_t *cfg = bpf_map_lookup_elem(&kguard_cfg, &zero);
+    struct kg_path_t *sp = bpf_map_lookup_elem(&kg_path_scratch, &zero);
+    if (!cfg || !sp) return 0;
+
+    // d_path resolves symlinks/.. /relative opens to the real absolute path (unlike the raw
+    // user-supplied string the tracepoints see). Failure (e.g. path > KG_PATH_MAX) fails OPEN.
+    long n = bpf_d_path((struct path *)&file->f_path, sp->path, KG_PATH_MAX);
+    if (n <= 0) return 0;
+
+    u64 mask = kg_unjustified_mask(*allow);
+    if (!mask) return 0;
+
+    u32 mode = cfg->mode;
+    u32 action = mode == KG_MODE_AUDIT ? KG_ACT_AUDIT
+               : mode == KG_MODE_DENY_KILL ? KG_ACT_DENIED_KILL : KG_ACT_DENIED;
+    kg_emit_deny(action, mask, sp->path);
+
+    if (mode == KG_MODE_AUDIT) return 0;
+    if (mode == KG_MODE_DENY_KILL) bpf_send_signal(KG_SIGKILL);
+    return -KG_EPERM;
 }
 
 // 1. PROCESS EXECUTION
@@ -295,6 +447,23 @@ int handle_openat_exit(struct trace_event_raw_sys_exit *ctx) {
     if (fd < 0) return 0; // Skip if open failed
 
     unsigned int pid = pid_tgid >> 32;
+
+    // Level 2b fallback (kernels without BPF LSM; monitor sets use_tp_fallback). The open has already succeeded, so the best we can do is SIGKILL the process before it returns to user space and can
+    // read from the fd. WEAKER than the LSM hook: it matches the raw user-supplied string (relative paths, symlinks and /proc/self/fd tricks are not resolved), and only covers openat(), not open()/openat2()/io_uring. Prefer the LSM path wherever it is available.
+    {
+        u32 z = 0;
+        struct kg_cfg_t *kcfg = bpf_map_lookup_elem(&kguard_cfg, &z);
+        u64 *kallow = bpf_map_lookup_elem(&intent_allow, &pid);
+        struct kg_path_t *ksp = bpf_map_lookup_elem(&kg_path_scratch, &z);
+        if (kcfg && kcfg->use_tp_fallback && kallow && ksp) {
+            __builtin_memcpy(ksp->path, fname_local->name, sizeof(fname_local->name));
+            u64 kmask = kg_unjustified_mask(*kallow);
+            if (kmask) {
+                kg_emit_deny(kcfg->mode == KG_MODE_AUDIT ? KG_ACT_AUDIT : KG_ACT_KILLED_TP, kmask, ksp->path);
+                if (kcfg->mode != KG_MODE_AUDIT) bpf_send_signal(KG_SIGKILL);
+            }
+        }
+    }
     struct task_struct *task = (struct task_struct *)bpf_get_current_task();
 
     // Verifier Fix: Explicit step-by-step kernel space pointer walks to avoid scalar errors
@@ -412,6 +581,7 @@ int handle_exit(struct trace_event_raw_sched_process_template *ctx) {
 
     // Section 3.6.2: also clear any IntentShim entry for this PID so a future, unrelated process that recycles this PID cannot inherit a stale task description and be validated against the wrong intent.
     bpf_map_delete_elem(&intent_map, &pid);
+    bpf_map_delete_elem(&intent_allow, &pid);
 
     struct event_t *e = bpf_ringbuf_reserve(&rb, sizeof(*e), 0);
     if (!e) return 0;

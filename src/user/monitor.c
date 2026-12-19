@@ -35,6 +35,7 @@
 #define TYPE_MODULE_LOAD   16
 #define TYPE_MODULE_UNLOAD 17
 #define TYPE_RAW_SOCKET    18
+#define TYPE_FILE_DENY     19
 
 #define PID_HASH_SIZE 1024
 
@@ -361,6 +362,7 @@ static int handle_event(void *ctx, void *data, size_t sz) {
         case TYPE_MODULE_LOAD:
         case TYPE_MODULE_UNLOAD:
         case TYPE_RAW_SOCKET:
+        case TYPE_FILE_DENY:
             // these events are security signals, not process/
             // file/network graph edges hence there is intentionally no degree update.
             // They still get their own jsonl records though.
@@ -477,6 +479,15 @@ static int handle_event(void *ctx, void *data, size_t sz) {
                    "\"target\": \"%s\", \"family\": %llu, \"protocol\": %llu}\n",
                    e->pid, e->ppid, e->uid, e->gid, e->comm, e->filename, e->arg1, e->arg2);
             break;
+        case TYPE_FILE_DENY: {
+            // arg1 = action (see KG_ACT_* in kguard.bpf.c), arg2 = mask of unjustified deny patterns
+            static const char *const acts[] = { "audit", "denied", "denied_kill", "killed" };
+            const char *act = e->arg1 < 4 ? acts[e->arg1] : "unknown";
+            printf("\"event\": \"FILE_DENY\", \"pid\": %u, \"ppid\": %u, \"uid\": %u, \"gid\": %u, \"comm\": \"%s\", "
+                   "\"target\": \"%s\", \"action\": \"%s\", \"pattern_mask\": %llu}\n",
+                   e->pid, e->ppid, e->uid, e->gid, e->comm, json_escape(e->filename), act, e->arg2);
+            break;
+        }
         default:
             printf("\"event\": \"UNKNOWN\"}\n");
             break;
@@ -503,6 +514,7 @@ static int handle_event(void *ctx, void *data, size_t sz) {
         case TYPE_MODULE_LOAD:  event_str = "MODULE_LOAD";  break;
         case TYPE_MODULE_UNLOAD: event_str = "MODULE_UNLOAD"; break;
         case TYPE_RAW_SOCKET:   event_str = "RAW_SOCKET";   break;
+        case TYPE_FILE_DENY:    event_str = "FILE_DENY";    break;
     }
 
     // This is just logging to stdout for human inspection, not the ML model. The ML model gets its own JSONL records below.
@@ -528,6 +540,7 @@ static int handle_event(void *ctx, void *data, size_t sz) {
         case TYPE_MODULE_LOAD:
         case TYPE_MODULE_UNLOAD:
         case TYPE_RAW_SOCKET:
+        case TYPE_FILE_DENY:
             status = "SECURITY_EVENT";
             break;
     }
@@ -687,10 +700,137 @@ static int handle_event(void *ctx, void *data, size_t sz) {
     return 0;
 }
 
-int main(void) {
+// ---------------------------------------------------------------------------
+// Level 2 (kernel-side) enforcement setup. See --help / README "Enforcement".
+// ---------------------------------------------------------------------------
+enum kmode { KM_OFF, KM_AUDIT, KM_DENY, KM_DENY_KILL, KM_AUTO };
+
+// Mirrors KG_MODE_* / struct kg_cfg_t / struct kg_pat_t in kguard.bpf.c.
+#define KG_MODE_AUDIT     0
+#define KG_MODE_DENY      1
+#define KG_MODE_DENY_KILL 2
+#define KG_PAT_LEN        48
+struct kg_cfg_t { unsigned int mode; unsigned int use_tp_fallback; };
+struct kg_pat_t { char s[KG_PAT_LEN]; unsigned int len; unsigned int kind; unsigned int idx; };
+
+static int parse_kmode(const char *v, enum kmode *out) {
+    if (!strcmp(v, "off"))            *out = KM_OFF;
+    else if (!strcmp(v, "audit"))     *out = KM_AUDIT;
+    else if (!strcmp(v, "deny"))      *out = KM_DENY;
+    else if (!strcmp(v, "deny-kill")) *out = KM_DENY_KILL;
+    else if (!strcmp(v, "auto"))      *out = KM_AUTO;
+    else return -1;
+    return 0;
+}
+
+static void usage(const char *argv0) {
+    fprintf(stderr,
+        "Usage: %s [--kernel-enforce off|audit|deny|deny-kill|auto]\n"
+        "  off        (default) monitoring only; no kernel-side enforcement\n"
+        "  audit      log FILE_DENY events for would-be denials, never block\n"
+        "  deny       return -EPERM from open() for unjustified sensitive opens (needs BPF LSM)\n"
+        "  deny-kill  deny, and SIGKILL the process (needs BPF LSM)\n"
+        "  auto       deny if BPF LSM is active, otherwise the weaker tracepoint SIGKILL fallback\n"
+        "Also settable via KGUARD_KERNEL_ENFORCE. Applies only to PIDs registered through IntentShim.\n"
+        "Switch at runtime: bpftool map update name kguard_cfg key 0 0 0 0 value <0|1|2> 0 0 0 <fallback 0|1> 0 0 0\n",
+        argv0);
+}
+
+// A BPF LSM program loads fine even when "bpf" is missing from the boot-time lsm= list, but it is then never invoked, which would look like enforcement while enforcing nothing. So check explicitly.
+static int bpf_lsm_active(void) {
+    char buf[512] = {0};
+    FILE *f = fopen("/sys/kernel/security/lsm", "r");
+    if (!f) return 0;
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    for (char *tok = strtok(buf, ", \n"); tok; tok = strtok(NULL, ", \n"))
+        if (!strcmp(tok, "bpf")) return 1;
+    return 0;
+}
+
+static int load_kernel_tables(struct kguard_bpf *skel, const struct kg_cfg_t *cfg) {
+    int cfg_fd = bpf_map__fd(skel->maps.kguard_cfg);
+    int pat_fd = bpf_map__fd(skel->maps.kg_pats);
+    unsigned int zero = 0;
+    if (bpf_map_update_elem(cfg_fd, &zero, cfg, BPF_ANY)) return -errno;
+
+    for (unsigned int i = 0; i < KGUARD_KERNEL_PATTERN_COUNT; i++) {
+        struct kg_pat_t p;
+        memset(&p, 0, sizeof(p));
+        size_t len = strlen(KGUARD_KERNEL_PATTERNS[i].s);
+        if (len == 0 || len >= KG_PAT_LEN) {
+            fprintf(stderr, "kernel pattern %u too long/empty, refusing to start\n", i);
+            return -EINVAL;
+        }
+        memcpy(p.s, KGUARD_KERNEL_PATTERNS[i].s, len);
+        p.len = (unsigned int)len;
+        p.kind = KGUARD_KERNEL_PATTERNS[i].kind;
+        p.idx = KGUARD_KERNEL_PATTERNS[i].idx;
+        if (bpf_map_update_elem(pat_fd, &i, &p, BPF_ANY)) return -errno;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
     struct kguard_bpf *skel;
     struct ring_buffer *rb = NULL;
     int err;
+
+    enum kmode kmode = KM_OFF;
+    const char *env_mode = getenv("KGUARD_KERNEL_ENFORCE");
+    if (env_mode && parse_kmode(env_mode, &kmode)) {
+        fprintf(stderr, "Unknown KGUARD_KERNEL_ENFORCE=%s\n", env_mode);
+        usage(argv[0]);
+        return 2;
+    }
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--kernel-enforce") && i + 1 < argc) {
+            if (parse_kmode(argv[++i], &kmode)) { usage(argv[0]); return 2; }
+        } else {
+            usage(argv[0]);
+            return 2;
+        }
+    }
+
+    // Resolve the effective level BEFORE loading, so a request for hard enforcement never degrades silently.
+    int lsm_ok = bpf_lsm_active();
+    int load_lsm = 0, use_fallback = 0;
+    struct kg_cfg_t kcfg = { .mode = KG_MODE_AUDIT, .use_tp_fallback = 0 };
+    const char *level_desc = "off (monitoring only)";
+    switch (kmode) {
+    case KM_OFF:
+        break;
+    case KM_AUDIT:
+        kcfg.mode = KG_MODE_AUDIT;
+        load_lsm = lsm_ok; use_fallback = !lsm_ok;
+        level_desc = lsm_ok ? "audit via BPF LSM (log only)" : "audit via tracepoint fallback (log only)";
+        break;
+    case KM_DENY:
+    case KM_DENY_KILL:
+        if (!lsm_ok) {
+            fprintf(stderr, "[K-Guard] --kernel-enforce %s needs BPF LSM, but \"bpf\" is not in "
+                            "/sys/kernel/security/lsm. Boot with CONFIG_BPF_LSM=y and lsm=...,bpf, "
+                            "or use --kernel-enforce auto for the weaker fallback.\n",
+                    kmode == KM_DENY ? "deny" : "deny-kill");
+            return 1;
+        }
+        kcfg.mode = kmode == KM_DENY ? KG_MODE_DENY : KG_MODE_DENY_KILL;
+        load_lsm = 1;
+        level_desc = kmode == KM_DENY ? "deny via BPF LSM (-EPERM)" : "deny-kill via BPF LSM (-EPERM + SIGKILL)";
+        break;
+    case KM_AUTO:
+        if (lsm_ok) {
+            kcfg.mode = KG_MODE_DENY; load_lsm = 1;
+            level_desc = "auto: deny via BPF LSM (-EPERM)";
+        } else {
+            kcfg.mode = KG_MODE_DENY_KILL; use_fallback = 1;
+            level_desc = "auto: BPF LSM unavailable, using tracepoint SIGKILL fallback "
+                         "(WEAKER: open already happened, raw path string only)";
+        }
+        break;
+    }
+    kcfg.use_tp_fallback = use_fallback;
 
     time_t raw_time = time(NULL);
     struct tm *time_info = localtime(&raw_time);
@@ -720,9 +860,29 @@ int main(void) {
     struct rlimit rlim = { .rlim_cur = RLIM_INFINITY, .rlim_max = RLIM_INFINITY };
     setrlimit(RLIMIT_MEMLOCK, &rlim);
 
-    skel = kguard_bpf__open_and_load();
+    skel = kguard_bpf__open();
     if (!skel) {
-        fprintf(stderr, "Failed to load K-Guard kernel skeleton\n");
+        fprintf(stderr, "Failed to open K-Guard kernel skeleton\n");
+        fclose(jsonl_file);
+        return 1;
+    }
+    // The LSM program is only loaded/attached when it will actually be invoked.
+    bpf_program__set_autoload(skel->progs.kguard_file_open, load_lsm);
+
+    err = kguard_bpf__load(skel);
+    if (err) {
+        fprintf(stderr, "Failed to load K-Guard kernel skeleton%s\n",
+                load_lsm ? " (is BPF LSM / bpf_d_path supported by this kernel?)" : "");
+        kguard_bpf__destroy(skel);
+        fclose(jsonl_file);
+        return 1;
+    }
+
+    // Tables first, hooks second: the hook must never run against an empty pattern table.
+    err = load_kernel_tables(skel, &kcfg);
+    if (err) {
+        fprintf(stderr, "Failed to populate kernel enforcement tables: %s\n", strerror(-err));
+        kguard_bpf__destroy(skel);
         fclose(jsonl_file);
         return 1;
     }
@@ -734,6 +894,7 @@ int main(void) {
         fclose(jsonl_file);
         return 1;
     }
+    fprintf(stderr, "[K-Guard] kernel enforcement: %s\n", level_desc);
 
     g_intent_map_fd = bpf_map__fd(skel->maps.intent_map);
     if (g_intent_map_fd < 0) {

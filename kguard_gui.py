@@ -60,6 +60,8 @@ class KGuardGUI:
         self._edge_count   = tk.IntVar(value=0)
         self._alert_count  = tk.IntVar(value=0)
         self._status_text  = tk.StringVar(value="Idle")
+        self._enforce_count = tk.IntVar(value=0)
+        self._enforce_mode  = tk.StringVar(value=os.environ.get("KGUARD_ENFORCE", "audit"))
         
         # CLC daemon
         self._clc_proc = None
@@ -119,6 +121,22 @@ class KGuardGUI:
                                       self._open_in_browser)
         self._btn_browser.pack(fill=tk.X, pady=(0, 20))
         
+        self._section(left, "ENFORCEMENT MODE")
+        style = ttk.Style()
+        style.theme_use("default")
+        style.configure("KG.TCombobox", fieldbackground=PANEL, background=PANEL,
+                        foreground=TEXT, arrowcolor=ACCENT, bordercolor=BORDER,
+                        lightcolor=PANEL, darkcolor=PANEL, selectbackground=PANEL,
+                        selectforeground=TEXT)
+        style.map("KG.TCombobox", fieldbackground=[("readonly", PANEL)],
+                  foreground=[("readonly", TEXT)], background=[("readonly", PANEL)])
+        left.option_add("*TCombobox*Listbox.background", PANEL)
+        left.option_add("*TCombobox*Listbox.foreground", TEXT)
+        left.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
+        left.option_add("*TCombobox*Listbox.selectForeground", BG)
+        ttk.Combobox(left, textvariable=self._enforce_mode, state="readonly",
+                     style="KG.TCombobox", font=FONT_UI,
+                     values=["audit", "stop", "kill", "deny"]).pack(fill=tk.X, pady=(0, 8))
         self._build_controls(left)
         # Live stats
         self._section(left, "LIVE STATS")
@@ -126,6 +144,7 @@ class KGuardGUI:
         self._stat_row(left, "Graph nodes",       self._node_count)
         self._stat_row(left, "Graph edges",       self._edge_count)
         self._stat_row(left, "Anomalies found",   self._alert_count)
+        self._stat_row(left, "Enforcement actions", self._enforce_count)
 
         tk.Frame(left, bg=BORDER, height=1).pack(fill=tk.X, pady=12)
         self._gexf_label = tk.Label(left, text=self._gexf_status(),
@@ -165,6 +184,10 @@ class KGuardGUI:
         t_clc = self._tab_frame(nb);
         nb.add(t_clc, text="   CLC Integrity  ")
         self._clc_log = self._logw(t_clc)
+
+        t_enf = self._tab_frame(nb)
+        nb.add(t_enf, text="  Enforcement  ")
+        self._enforce_log = self._logw(t_enf)
 
         self._nb = nb
 
@@ -314,6 +337,10 @@ class KGuardGUI:
         self._edge_count.set(0)
         self._clear_log(self._event_log)
         self._clear_log(self._graph_log)
+        self._clear_log(self._enforce_log)
+        self._enforce_count.set(0)
+        mode = self._enforce_mode.get()
+        self._log(self._enforce_log, f"Enforcement mode: {mode}", "heading")
 
         self._set_status("Capturing", GREEN)
         self._btn_start.configure(state=tk.DISABLED)
@@ -330,7 +357,7 @@ class KGuardGUI:
             # a scoped sudo call, not for the whole app. sudo will prompt
             # on the controlling terminal (not through this GUI) if needed.
             self._monitor_proc = subprocess.Popen(
-                ["sudo", str(MONITOR_BIN)],
+                ["sudo", str(MONITOR_BIN)] + (["--kernel-enforce", "deny"] if mode == "deny" else []),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
@@ -342,6 +369,7 @@ class KGuardGUI:
                 stderr=subprocess.PIPE,
                 text=True, bufsize=1,
                 cwd=str(KGUARD_DIR),
+                env={**os.environ, "KGUARD_ENFORCE": mode, "KGUARD_ENFORCE_SUDO": "1"},
             )
             self._monitor_proc.stdout.close()
 
@@ -376,6 +404,14 @@ class KGuardGUI:
                         self._node_count.set(n), self._edge_count.set(e)))
                 except (ValueError, IndexError):
                     pass
+
+            if "[ENFORCE]" in line or "[INTENT_VIOLATION]" in line:
+                if "[ENFORCE]" in line:
+                    self.root.after(0, lambda: self._enforce_count.set(
+                        self._enforce_count.get() + 1))
+                self._log_raw(self._enforce_log, line, "alert")
+                self._log_raw(self._graph_log, line, "alert")
+                continue
 
             # Classify and colour-code
             if "GRAPH ADD" in line or "LIVE REFRESH" in line:
@@ -700,11 +736,12 @@ class KGuardGUI:
         section = tk.Frame(parent, bg=BG)
         section.pack(fill=tk.X, pady=10)
 
-        tk.Label(section, text="Trace PID/Name:", bg=BG, fg="white").pack(anchor="w")
-        self.pid_entry = tk.Entry(section, bg=PANEL, fg="white", insertbackground="white")
+        tk.Label(section, text="Trace PID/Name:", bg=BG, fg=TEXT_DIM, font=FONT_UI).pack(anchor="w")
+        self.pid_entry = tk.Entry(section, bg=PANEL, fg=TEXT, insertbackground=TEXT, relief=tk.FLAT,
+                      highlightthickness=1, highlightbackground=BORDER)
         self.pid_entry.pack(fill=tk.X, pady=2)
 
-        tk.Button(parent, text="Filter Graph", command=self._trace_pid).pack()
+        self._btn(parent, "Filter Graph", ACCENT, self._trace_pid, pad=6).pack(fill=tk.X)
 
     def _trace_pid(self):
         pid = self.pid_entry.get()

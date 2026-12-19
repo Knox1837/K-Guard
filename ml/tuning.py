@@ -54,6 +54,7 @@ import networkx as nx
 import numpy as np
 
 from . import config
+from .dedupe import MAX_COPIES_PER_ROW, dedupe_rows
 from .features import FEATURE_NAMES, extract_features
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -77,8 +78,9 @@ ScorerBuilder = Callable[[Optional[float], np.ndarray], Scorer]
 # --------------------------------------------------------------------------------------------
 # Data loading
 # --------------------------------------------------------------------------------------------
-def load_sessions(baseline_dir: Path) -> dict[str, np.ndarray]:
-    """One feature matrix per clean .gexf session (sessions with no process nodes are skipped)."""
+def load_sessions(baseline_dir: Path, max_copies: int = MAX_COPIES_PER_ROW) -> dict[str, np.ndarray]:
+    """One feature matrix per clean .gexf session (sessions with no process nodes are skipped).
+    Repeated identical rows are collapsed (see ml/dedupe.py) so FPR reflects distinct behaviours."""
     paths = sorted(Path(baseline_dir).glob("*.gexf"))
     if not paths:
         raise FileNotFoundError(
@@ -88,8 +90,12 @@ def load_sessions(baseline_dir: Path) -> dict[str, np.ndarray]:
     sessions: dict[str, np.ndarray] = {}
     for p in paths:
         X, _, _ = extract_features(nx.read_gexf(p))
+        n_raw = X.shape[0]
+        X = dedupe_rows(X, max_copies)
         if X.shape[0] > 0:
             sessions[p.name] = X
+            if X.shape[0] != n_raw:
+                print(f"  {p.name}: {n_raw} rows -> {X.shape[0]} distinct")
     if not sessions:
         raise ValueError(f"No process nodes could be extracted from any session in {baseline_dir}.")
     return sessions
@@ -257,12 +263,15 @@ def run_tuner(
                     help="max mean false-positive rate on unseen clean sessions (default: %(default)s)")
     ap.add_argument("--repeats", type=int, default=DEFAULT_REPEATS,
                     help="number of random session splits to average over (default: %(default)s)")
+    ap.add_argument("--max-copies", type=int, default=MAX_COPIES_PER_ROW,
+                    help="keep at most this many identical rows per session (default: %(default)s; 0 disables "
+                         "deduplication, which makes FPR look better than it really is)")
     ap.add_argument("--seed", type=int, default=config.RANDOM_STATE)
     ap.add_argument("--out", type=Path, default=default_out, help="where to write the JSON (default: %(default)s)")
     ap.add_argument("--dry-run", action="store_true", help="print the result but do not write the JSON")
     args = ap.parse_args()
 
-    sessions = load_sessions(args.baseline_dir)
+    sessions = load_sessions(args.baseline_dir, args.max_copies)
     n_rows = sum(x.shape[0] for x in sessions.values())
     folds, split_mode = make_folds(sessions, args.repeats, args.seed)
 
@@ -312,6 +321,7 @@ def run_tuner(
         "n_sessions": len(sessions),
         "n_rows": n_rows,
         "repeats": len(folds),
+        "dedupe_max_copies": args.max_copies,
         "seed": args.seed,
         "grid": results,
     }

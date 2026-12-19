@@ -37,6 +37,10 @@ def load_model(path: Path = MODEL_PATH):
 
 MIN_VOTES = 2
 
+# Descendant alerts: caps so a false alarm on a busy parent cannot flood the report.
+INHERIT_MAX_DEPTH = 5
+INHERIT_MAX_PER_SEED = 25
+
 
 def score_ensemble(X: np.ndarray, clf, lof, dbscan, meta: dict, min_votes: int = MIN_VOTES) -> dict:
     """
@@ -117,14 +121,34 @@ def run_detection(G: nx.DiGraph):
     ratio_idx = feature_names.index("send_recv_ratio")
     correlated_idx = feature_names.index("sensitive_read_then_connect")
 
+    # A process forked (directly or indirectly) by a flagged process is suspect too: children of a reverse
+    # shell often look like ordinary processes on their own. Depth/size are capped (see INHERIT_* above).
+    seeds = [n for i, n in enumerate(node_list) if predictions[i] == -1 or G.nodes[n].get("security_label")]
+    seed_set = set(seeds)
+    inherited = {}
+    for seed in seeds:
+        frontier, found = [seed], 0
+        for _ in range(INHERIT_MAX_DEPTH):
+            nxt = []
+            for parent in frontier:
+                for child in G.successors(parent):
+                    if (G.edges[parent, child].get("relation") == "FORKED" and child not in seed_set
+                            and child not in inherited and found < INHERIT_MAX_PER_SEED):
+                        inherited[child] = seed
+                        nxt.append(child)
+                        found += 1
+            frontier = nxt
+
     for i, node in enumerate(node_list):
         sec_label = G.nodes[node].get("security_label")
         ml_flagged = predictions[i] == -1
-        if not ml_flagged and not sec_label:
-            continue  # skip only if NEITHER signal fired
+        if not ml_flagged and not sec_label and node not in inherited:
+            continue  # skip only if NO signal fired
 
         comm = G.nodes[node].get("comm", "unknown")
         print(f"[ANOMALY DETECTED] Process: {node}  comm={comm!r}")
+        if node in inherited:
+            print(f"   -> INHERITED: descendant of flagged process {inherited[node]}")
         if ml_flagged:
             flagged_by = []
             if if_predictions[i] == -1:

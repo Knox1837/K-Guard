@@ -33,6 +33,7 @@ from .lof_novelty import LOFNoveltyScorer
 
 from . import config
 from .features import extract_features, FEATURE_NAMES
+from .dedupe import dedupe_rows, MAX_COPIES_PER_ROW
 from .dbscan_novelty import DBSCANNoveltyScorer
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -167,6 +168,9 @@ DBSCAN_THRESHOLD_FPR = _load_dbscan_threshold_fpr()
 def _load_session_features(gexf_path: Path) -> np.ndarray:
     G = nx.read_gexf(gexf_path)
     X, _, _ = extract_features(G)
+    n_raw = X.shape[0]
+    X = dedupe_rows(X)    # see ml/dedupe.py: one row per distinct behaviour, so repeats don't dominate
+    print(f"  {gexf_path.name}: {n_raw} rows -> {X.shape[0]} distinct")
     return X
 
 def _split_sessions(gexf_paths: list[Path], holdout_fraction: float, seed: int):
@@ -325,6 +329,8 @@ def train_baseline(
         "ensemble_dbscan_mean": dbscan_mean, "ensemble_dbscan_std": dbscan_std,
         "ensemble_threshold": ensemble_threshold,
         "ensemble_threshold_fpr_actual_holdout": ensemble_actual_fpr,
+        "dedupe_max_copies": MAX_COPIES_PER_ROW,
+        "sklearn_version": __import__("sklearn").__version__,   # joblib bundles only load under a matching version
         "n_train_rows": int(X_train.shape[0]),
         "n_holdout_rows": int(X_holdout.shape[0]),
         "train_sessions": [p.name for p in train_paths],

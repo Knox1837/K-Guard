@@ -548,6 +548,18 @@ int BPF_PROG(handle_fork, struct task_struct *parent, struct task_struct *child)
     // Insert the newly created child PID into out CLC validation map
     bpf_map_update_elem(&active_kernel_pids, &child_pid, &ts, BPF_ANY);
 
+    // Level 2: a child inherits its parent's allow mask, so `sh -c "...; cmd"`, subprocess chains and double-forks stay under the same task's policy instead of escaping it. 
+    // This runs in the parent's context before the child is first scheduled, so the entry exists before the child can open anything. Only the Level 2 mask is inherited (not intent_map), so Level 1 validation is unchanged.
+    // Cleanup is handled by handle_exit. If the map is full the update fails and the child is simply unprotected (fails open), the same as an unregistered process.
+    {
+        unsigned int parent_tgid = BPF_CORE_READ(parent, tgid);
+        u64 *pallow = bpf_map_lookup_elem(&intent_allow, &parent_tgid);
+        if (pallow) {
+            u64 inherited = *pallow;
+            bpf_map_update_elem(&intent_allow, &child_pid, &inherited, BPF_NOEXIST);
+        }
+    }
+
     struct event_t *e = bpf_ringbuf_reserve(&rb, sizeof(*e), 0);
     if (!e) return 0;
 

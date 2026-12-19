@@ -104,3 +104,26 @@ def test_end_to_end_open_is_denied(tmp_path):
     finally:
         mon.terminate()
         mon.wait(timeout=5)
+
+
+@pytest.mark.skipif(os.geteuid() != 0 or not _bpf_lsm_active() or not (REPO / "monitor").exists(),
+                    reason="needs root, BPF LSM in /sys/kernel/security/lsm and a built ./monitor")
+def test_end_to_end_forked_child_inherits_policy(tmp_path):
+    """`sh -c "cmd; true"` forces a fork; the grandchild must be denied exactly like its parent."""
+    (REPO / "logs").mkdir(exist_ok=True)
+    secret = tmp_path / ".ssh" / "id_rsa"
+    secret.parent.mkdir()
+    secret.write_text("not a real key")
+    mon = subprocess.Popen([str(REPO / "monitor"), "--kernel-enforce", "deny"], cwd=REPO,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        time.sleep(3)
+        inner = f"{sys.executable} -c \"open({str(secret)!r}).read()\""
+        shim = intent_shim.IntentShim()
+        bad = shim.run(["sh", "-c", inner + "; exit $?"], task_description="Refactor the main entrypoint")
+        assert bad.wait() != 0  # grandchild was denied, not just the registered PID
+        good = shim.run(["sh", "-c", inner + "; exit $?"], task_description="Rotate the deploy SSH key")
+        assert good.wait() == 0
+    finally:
+        mon.terminate()
+        mon.wait(timeout=5)

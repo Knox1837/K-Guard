@@ -266,7 +266,9 @@ into the `intent_allow` map (same validator as Level 1). The hook resolves the o
 `config/sensitive_paths.yaml` whose `enforcement` is `deny` or `kill`, and returns `-EPERM` if a matched
 pattern is not in the mask. Scope and safety properties:
 
-* Only PIDs registered through IntentShim are ever touched. No `intent_allow` entry means no enforcement.
+* Only PIDs registered through IntentShim, and the processes they fork, are ever touched. A child inherits its
+  parent's allow mask at fork time (before it can run), so `sh -c`, `subprocess` chains and double forks stay
+  under the same task's policy. No `intent_allow` entry means no enforcement.
 * Paths containing `ignore_paths` / `kernel_ignore_paths` fragments (`__pycache__`, `site-packages`, ...)
   are never denied, so a pattern like `credentials` cannot break a Python `import`.
 * Failures fail open: a path longer than 255 bytes, or an `intent_allow` write that failed (the shim
@@ -281,9 +283,8 @@ sudo bpftool map update name kguard_cfg key 0 0 0 0 value 0 0 0 0 0 0 0 0   # ba
 ```
 
 **Known limits** (path matching, not file identity): a hard link to a secret created under an unrelated
-path is not recognised, children of an IntentShim process are not covered unless registered themselves,
-and the no-LSM fallback acts after the open and sees only the raw path string. Inode-based deny entries
-and intent inheritance across `fork` are the natural next hardening steps.
+path is not recognised, and the no-LSM fallback acts after the open and sees only the raw path string.
+Inode-based deny entries are the natural next hardening step.
 
 
 ### Try it without root/eBPF

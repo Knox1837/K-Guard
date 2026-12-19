@@ -10,6 +10,7 @@ import sys
 from typing import Optional, Sequence, Union
 
 MAP_NAME = "intent_map"
+ALLOW_MAP_NAME = "intent_allow"  # Level 2: PID -> u64 mask of deniable patterns the task justifies
 TASK_MAX_BYTES = 127  # + 1 NUL byte = 128, matches struct intent_val_t in kguard.bpf.c
 
 
@@ -24,6 +25,41 @@ def _task_value_bytes(task_description: str) -> str:
     truncated = task_description.encode("utf-8", errors="replace")[:TASK_MAX_BYTES]
     padded = truncated + b"\x00" * (128 - len(truncated))
     return " ".join(f"0x{b:02x}" for b in padded)
+
+
+def _allow_mask_bytes(mask: int) -> str:
+    """8-byte little-endian u64 value for `bpftool map update ... value`."""
+    return " ".join(f"0x{b:02x}" for b in mask.to_bytes(8, byteorder="little"))
+
+
+def compute_allow_mask(task_description: str) -> int:
+    """
+    Bit i is set iff the task justifies access to the i-th kernel-deniable pattern, where the order is SensitivePathsConfig.kernel_deny_matches() (the same list the C table is generated from).
+    The kernel denies an open that matches a deny pattern whose bit is NOT set.
+
+    Uses the active intent-validation backend when importable (same decision as Level 1 would make for that pattern), else the plain keyword rule over config/sensitive_paths.yaml.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)  # sibling modules use flat imports (see graphengine.py)
+    from sensitive_paths import get_sensitive_paths_config
+
+    cfg = get_sensitive_paths_config()
+    cfg.validate_kernel_table()
+    try:
+        from intent_validation_core import is_pattern_justified
+    except Exception:  # sklearn/numpy missing in the agent's environment
+        def is_pattern_justified(task: str, pattern: str) -> bool:
+            text = (task or "").lower()
+            p = cfg.by_match(pattern)
+            words = [pattern.strip("/.").lower(), pattern.rsplit("/", 1)[-1].lower(), *(k.lower() for k in (p.keywords if p else ()))]
+            return any(w and w in text for w in words)
+
+    mask = 0
+    for idx, pattern in enumerate(cfg.kernel_deny_matches()):
+        if is_pattern_justified(task_description, pattern):
+            mask |= 1 << idx
+    return mask
 
 
 class IntentShimError(RuntimeError):
@@ -61,6 +97,21 @@ def _write_intent(pid: int, task_description: str) -> None:
             f"passwordless sudo configured for bpftool?"
         )
 
+def _write_allow_mask(pid: int, task_description: str) -> None:
+    """Register the kernel-side (Level 2) allow mask. Harmless when kernel enforcement is off: the entry is simply never consulted. Without an entry the kernel never touches this PID."""
+    mask = compute_allow_mask(task_description)
+    cmd = (f"{_SUDO_NON_INTERACTIVE} bpftool map update name {ALLOW_MAP_NAME} "
+           f"key {_pid_key_bytes(pid)} value {_allow_mask_bytes(mask)}")
+    try:
+        result = _run_bpftool(cmd)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        raise IntentShimError(f"Failed to write allow mask for PID {pid}: {e}") from e
+    if result.returncode != 0:
+        raise IntentShimError(
+            f"Failed to write allow mask for PID {pid} into {ALLOW_MAP_NAME}: "
+            f"{(result.stderr or result.stdout).strip()}")
+
+
 def _clear_intent(pid: int) -> None:
     """
     Best-effort cleanup of a still-pending intent entry
@@ -68,6 +119,7 @@ def _clear_intent(pid: int) -> None:
     key = _pid_key_bytes(pid)
     try:
         _run_bpftool(f"{_SUDO_NON_INTERACTIVE} bpftool map delete name {MAP_NAME} key {key}")
+        _run_bpftool(f"{_SUDO_NON_INTERACTIVE} bpftool map delete name {ALLOW_MAP_NAME} key {key}")
     except (subprocess.TimeoutExpired, OSError):
         pass
 
@@ -150,6 +202,11 @@ class IntentShim:
             _write_intent(pid, task_description)
         except IntentShimError as e:
             print(f"[IntentShim] WARNING: {e}", file=sys.stderr)
+        try:
+            _write_allow_mask(pid, task_description)
+        except (IntentShimError, ValueError) as e:
+            # Fails open by design: no allow-map entry means the kernel hook leaves this PID alone.
+            print(f"[IntentShim] WARNING: kernel enforcement NOT active for PID {pid}: {e}", file=sys.stderr)
         finally:
             os.write(write_fd, b"\x00")
             os.close(write_fd)

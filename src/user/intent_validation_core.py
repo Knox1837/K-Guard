@@ -342,6 +342,21 @@ def validate_open_event(pid: int, path: str, task_description: Optional[str]) ->
     return IntentViolation(pid=pid, path=path, pattern=pattern, task_description=task_description)
 
 
+def is_pattern_justified(task_description: Optional[str], pattern: str) -> bool:
+    """True if `task_description` justifies access to ANY path matching `pattern`.
+
+    Used by IntentShim to precompute the kernel-side allow mask (Level 2), where the kernel only knows the matched pattern, not the task semantics. Mirrors validate_open_event() with the
+    pattern text standing in for the path; a backend failure falls back to the keyword rule alone (stricter, never looser)."""
+    if not task_description:
+        return False
+    if path_referenced_in_intent(pattern, task_description, pattern):
+        return True
+    try:
+        runtime = get_active_validation_runtime()
+        return runtime.backend.is_justified(task_description, pattern, pattern) >= runtime.config.threshold
+    except Exception:
+        return False
+
 def score_open_event(task_description: str, path: str, backend: IntentValidationBackend) -> float:
     """Score a sensitive path access against a chosen backend without applying a threshold."""
     pattern = is_sensitive_path(path)

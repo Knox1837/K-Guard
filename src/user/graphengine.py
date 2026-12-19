@@ -82,6 +82,7 @@ TYPE_CHMOD = 15
 TYPE_MODULE_LOAD = 16
 TYPE_MODULE_UNLOAD = 17
 TYPE_RAW_SOCKET = 18
+TYPE_FILE_DENY = 19
 
 last_render_time = time.time()
 node_count_history = []
@@ -429,6 +430,22 @@ try:
                 touch(process_node_id, ts)
                                 
  
+            # 17b. LEVEL 2 KERNEL ENFORCEMENT RESULT (lsm/file_open deny, or tracepoint-fallback kill)
+            elif type_id == TYPE_FILE_DENY:
+                target = event.get("target", "unknown")
+                action = event.get("action", "unknown")
+                if not G.has_node(process_node_id):
+                    G.add_node(process_node_id, type="process", comm=comm, pid=pid)
+                G.nodes[process_node_id]["security_label"] = "INTENT_VIOLATION"
+                G.nodes[process_node_id]["enforcement_action"] = f"kernel-{action}"
+                G.nodes[process_node_id]["intent_violation_path"] = target
+                G.nodes[process_node_id]["kernel_deny_count"] = G.nodes[process_node_id].get("kernel_deny_count", 0) + 1
+                G.nodes[process_node_id]["security_score"] = G.nodes[process_node_id].get("security_score", 0) + 40
+                KDL_ACTIVE_PIDS.add(pid)
+                touch(process_node_id, ts)
+                print(f"[ENFORCE] kernel {action}: pid={pid} comm={comm!r} path={target!r} "
+                      f"pattern_mask={event.get('pattern_mask')}", flush=True)
+
             # 17. EXIT HANDLING
             elif type_id == TYPE_EXIT:
                 if G.has_node(process_node_id):

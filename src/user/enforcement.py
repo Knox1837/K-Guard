@@ -5,6 +5,9 @@ Modes (set via a CLI flag --enforce, or env var KGUARD_ENFORCE; default: audit):
   audit - log only, never touch the process (previous behaviour)
   stop  - SIGSTOP the violating process so it can be inspected (resume with `kill -CONT <pid>`, or end it with `kill -KILL <pid>`)
   kill  - SIGKILL the violating process
+  deny  - Level 2 (kernel-side, monitor --kernel-enforce) blocks the open itself. From user space an open
+          cannot be refused, so if an OPEN event still reaches this module (kernel enforcement is off or
+          unavailable) `deny` degrades to `kill`.
 
 Per-pattern overrides (e.g. ".env" -> kill, shell history -> audit) can also be set in config/sensitive_paths.yaml.
 Precedence, highest first:
@@ -23,7 +26,7 @@ import sys
 
 from sensitive_paths import get_sensitive_paths_config
 
-MODES = ("audit", "stop", "kill")
+MODES = ("audit", "stop", "kill", "deny")
 
 # Never signal these, whatever the validator says.
 PROTECTED_COMMS = {
@@ -100,6 +103,8 @@ def enforce_violation(pid: int, start_time_ns: int, comm: str,
         if override in MODES:
             mode = override
     mode = mode or ENFORCE_MODE
+    if mode == "deny":
+        mode = "kill"
     if mode == "audit":
         return "audit"
 

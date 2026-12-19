@@ -13,7 +13,10 @@
 #   keywords     - curated phrases that, if present in a task's declared description, justify the access (the "per-task allowlist").
 #                  Used by the keyword backend, and as a universal override for the tfidf/embedding backends regardless of threshold.
 #   enforcement  - optional per-pattern override of the enforcement action
-#                   (audit | stop | kill) applied on an unjustified access.
+#                   (audit | stop | kill | deny) applied on an unjustified access.
+#                   `deny` and `kill` both mark the pattern BLOCKABLE for the kernel-side Level 2 hook
+#                   (monitor --kernel-enforce ...), which returns -EPERM from the open itself. In user
+#                   space (Level 1) `deny` behaves like `kill`, since an open can't be refused from there.
 #                   Falls back to `default_enforcement` below, and the operator-chosen --enforce/KGUARD_ENFORCE mode always wins if explicitly set on the command line or environment.
 
 default_enforcement: audit
@@ -24,6 +27,13 @@ default_enforcement: audit
 # spot an attacker could use, so only add paths that no real secret would live under.
 ignore_paths:
   - "/__pycache__/"
+
+# Path fragments the kernel-side deny hook (Level 2) never blocks, in addition to `ignore_paths`.
+# Several patterns (e.g. "credentials", "/environ") also match ordinary library files, and an EPERM on a normal `import` would crash the agent. 
+kernel_ignore_paths:
+  - "/site-packages/"
+  - "/dist-packages/"
+  - "/node_modules/"
 
 patterns:
   - match: ".ssh/"

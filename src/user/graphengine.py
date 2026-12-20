@@ -7,6 +7,7 @@ from pathlib import Path
 import networkx as nx
 from pyvis.network import Network
 from graph import NODE_COUNT_HISTORY_FILE, export_interactive_graph
+from clc_alerts import read_hidden_pids, apply_hidden_marks
 from intent_validator import validate_open_event
 from enforcement import enforce_violation, ENFORCE_MODE
 from sensitive_paths import get_sensitive_paths_config
@@ -464,6 +465,7 @@ try:
                 with open(NODE_COUNT_HISTORY_FILE, "w", encoding="utf-8") as history_file:
                     json.dump(node_count_history, history_file)
 
+                apply_hidden_marks(G, read_hidden_pids())    # CLC daemon's confirmed hidden PIDs
                 export_interactive_graph(G, node_count_history=node_count_history)
                 nx.write_gexf(G, str(GEXF_FILE))
                 print(f"[LIVE REFRESH] Graph updated: {G.number_of_nodes()} Nodes, {G.number_of_edges()} Edges mapped.", flush=True)
@@ -480,6 +482,7 @@ try:
 
 except KeyboardInterrupt:
     print("\nShutting down pipeline. Rendering final graph topology...")
+    apply_hidden_marks(G, read_hidden_pids())
     nx.write_gexf(G, str(GEXF_FILE))
     export_interactive_graph(G, node_count_history=node_count_history)
     print(f"Completed. Open '{OUTPUT_DIR / 'kguard_interactive_graph.html'}' in your browser to view your live runtime behavior!")

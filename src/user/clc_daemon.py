@@ -5,19 +5,40 @@ import errno
 import json
 import subprocess
 from pathlib import Path
-import networkx as nx
 import psutil 
+from clc_alerts import write_hidden_pids, read_hidden_pids
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 OUTPUT_DIR = BASE_DIR / "output"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+SIM_HIDDEN_FILE = OUTPUT_DIR / "rootkit_sim_hidden.json"   # written only by script/rootkit_sim.py
 
 def get_proc_pids():
-    """Enumerates all active PIDs currently visible in the /proc filesystem."""
+    """
+    Enumerates all active PIDs currently visible in the /proc filesystem.
+
+    A real rootkit hides a PID from every /proc reader on the system (e.g. an LD_PRELOAD readdir()
+    hook, or a kernel module). We simulate it by running script/rootkit_sim.py -- a SEPARATE program, run in its own terminal -- marks a PID as hidden in
+    output/rootkit_sim_hidden.json, and this function subtracts it from the real /proc listing, which
+    is exactly the SET DIFFERENCE a real hide would produce. This daemon takes no flag and needs no
+    knowledge of rootkit_sim.py; on a real system where nothing ever writes that file, this is a no-op.
+    """
     try:
-        return set(int(d) for d in os.listdir('/proc') if d.isdigit())
+        real_pids = set(int(d) for d in os.listdir('/proc') if d.isdigit())
     except Exception:
         return set()
+    return real_pids - read_hidden_pids(SIM_HIDDEN_FILE)
+
+def _to_int(x):
+    """bpftool may print a number, a hex string, or (without BTF) a list of little-endian byte strings."""
+    if isinstance(x, int):
+        return x
+    if isinstance(x, str):
+        return int(x, 16) if x.lower().startswith("0x") else int(x)
+    if isinstance(x, list):
+        return int.from_bytes(bytes(int(b, 16) if isinstance(b, str) else b for b in x), "little")
+    raise ValueError(f"unsupported bpftool value: {x!r}")
+
 
 def fetch_ebpf_kernel_pids():
     """
@@ -37,18 +58,24 @@ def fetch_ebpf_kernel_pids():
             return kernel_pids
             
         parsed_data = json.loads(raw_dump)
-        
-        # Parse through the bpftool JSON representation
-        for item in parsed_data:
-            # bpftool returns keys and values as hex strings or sub-elements
-            raw_key = item.get("key")
-            raw_val = item.get("value")
-            
+
+        # bpftool's JSON shape differs between versions: older ones print a flat list of
+        # {"key":..,"value":..}; newer ones wrap the pairs as [{"id":..,"name":..,"elements":[...]}].
+        # Accept both (reading only the flat shape silently returned an empty map on newer bpftool).
+        if isinstance(parsed_data, dict):
+            parsed_data = [parsed_data]
+        items = []
+        for entry in parsed_data:
+            if isinstance(entry, dict) and "elements" in entry:
+                items.extend(entry["elements"])
+            else:
+                items.append(entry)
+
+        for item in items:
+            raw_key = item.get("formatted", {}).get("key", item.get("key"))
+            raw_val = item.get("formatted", {}).get("value", item.get("value"))
             if raw_key is not None and raw_val is not None:
-                # Convert hex string or integer formats safely
-                pid = int(raw_key, 16) if isinstance(raw_key, str) else int(raw_key)
-                timestamp = int(raw_val, 16) if isinstance(raw_val, str) else int(raw_val)
-                kernel_pids[pid] = timestamp
+                kernel_pids[_to_int(raw_key)] = _to_int(raw_val)
     except Exception:
         # Returns empty if map isn't loaded yet or if bpftool fails
         pass
@@ -135,7 +162,7 @@ def run_cross_layer_consistency_check():
         return
 
     # Keep track of previously loaded graph to append alert attributes if it exists
-    gexf_path = OUTPUT_DIR / "system_behavior_graph.gexf"
+    last_published = None   # forces one initial write so a stale alerts file from a previous run is cleared
 
     while True:
         try:
@@ -154,6 +181,8 @@ def run_cross_layer_consistency_check():
             # 3. Compute Set Discrepancy (Present in Kernel eBPF, but invisible to /proc)
             candidate_hidden_pids = kernel_pids - proc_pids
 
+            confirmed_hidden = set()
+
             for pid in candidate_hidden_pids:
                 # Mitigate race conditions and map leaks before alerting
                 status = verify_hidden_pid(pid, kernel_pids_dict)
@@ -164,18 +193,7 @@ def run_cross_layer_consistency_check():
                     print(f"   -> The PID has been actively stripped from the user-space /proc file tree.")
                     print(f"   -> Verdict: Verified Kernel Rootkit/Evasive Malware Activity.\n")
                     
-                    # 4. Inject this anomaly state straight into the shared provenance layout
-                    if gexf_path.exists():
-                        try:
-                            G = nx.read_gexf(gexf_path)
-                            proc_node_id = f"proc_{pid}"
-                            
-                            if G.has_node(proc_node_id):
-                                G.nodes[proc_node_id]["status"] = "ROOTKIT_HIDDEN"
-                                G.nodes[proc_node_id]["color"] = "#FF0000" # Force node to bright red
-                                nx.write_gexf(G, gexf_path)
-                        except Exception:
-                            pass # Avoid file lock crash if graphengine is writing to it
+                    confirmed_hidden.add(pid)
 
                 elif status == "STUCK_MAP_ENTRY":
                     # Convert the base-10 PID into 4 exact little-endian bytes
@@ -191,6 +209,12 @@ def run_cross_layer_consistency_check():
                         shell=True, 
                         stderr=subprocess.DEVNULL
                     )
+
+            # 4. Publish the confirmed set for graphengine to mark (only when it changes, so a PID that
+            #    vanished from the kernel map or reappeared in /proc drops out automatically).
+            if confirmed_hidden != last_published:
+                write_hidden_pids(confirmed_hidden)
+                last_published = set(confirmed_hidden)
 
             # Check consistency every 2.5 seconds as planned
             time.sleep(2.5)
@@ -208,5 +232,5 @@ if __name__ == "__main__":
         print("❌ Error: This daemon requires root privileges to read eBPF structures.")
         print("   Please run using: sudo python3 src/user/clc_daemon.py")
         exit(1)
-        
+
     run_cross_layer_consistency_check()

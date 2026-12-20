@@ -22,7 +22,7 @@ This must be run as root (same requirement as clc_daemon.py itself, since
 fetch_ebpf_kernel_pids() shells out to `sudo bpftool map dump`).
 
 Usage:
-    sudo python3 test_clc_daemon.py --daemon-path /path/to/clc_daemon.py
+    sudo python3 tests/test_clc_daemon.py --daemon-path src/user/clc_daemon.py     (monitor must be running)
 """
 import argparse
 import importlib.util
@@ -33,6 +33,8 @@ from unittest import mock
 
 
 def load_daemon_module(path: str):
+    # clc_daemon.py imports its sibling clc_alerts.py, so its folder must be importable.
+    sys.path.insert(0, os.path.dirname(os.path.abspath(path)))
     spec = importlib.util.spec_from_file_location("clc_daemon_under_test", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

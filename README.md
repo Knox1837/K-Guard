@@ -153,6 +153,53 @@ python3 script/revsh.py
 Back to the K-Guard GUI, Click "Stop & Save Graph".
 Detect the attack by clicking "Run ML Detector"
 
+## Cross-Layer Consistency (CLC): detecting hidden processes
+
+CLC catches a rootkit-style hidden process by comparing the kernel's live process view
+(`active_kernel_pids`, populated by `monitor`'s fork/exit hooks) against what `/proc` shows in
+user space. A process present in the kernel map but missing from `/proc` is flagged.
+
+### Run the detector
+
+```bash
+sudo ./monitor | python3 src/user/graphengine.py      # Terminal 1
+sudo python3 src/user/clc_daemon.py                    # Terminal 2
+```
+
+A detected hidden process prints a `[CRITICAL ALERT]`, is written to `output/clc_alerts.json`,
+and is marked `ROOTKIT_HIDDEN` (drawn in red) on the process node the next time `graphengine.py`
+saves the graph.
+
+### Simulate a hidden process (for demos)
+
+Genuinely hiding a PID from every `/proc` reader needs a kernel module or a system-wide
+`LD_PRELOAD` hook which is too invasive for a demo machine. `script/rootkit_sim.py` is a separate
+program that marks a PID as hidden in `output/rootkit_sim_hidden.json`; `clc_daemon.py`
+subtracts it from its real `/proc` scan, the same set difference a genuine hide would produce.
+The two only communicate through that file — `clc_daemon.py` takes no flag and needs no
+knowledge of this script — so it can be shown as two independent processes.
+
+```bash
+python3 script/rootkit_sim.py --spawn                 # starts `sleep 300`, hides it, prints its PID
+python3 script/rootkit_sim.py --spawn --seconds 60     # same, custom lifetime
+python3 script/rootkit_sim.py --hide <PID>             # hide an already-running process
+python3 script/rootkit_sim.py --unhide <PID>
+python3 script/rootkit_sim.py --list
+python3 script/rootkit_sim.py --clear                  # unhide everything
+```
+
+On a real deployment nothing ever writes `rootkit_sim_hidden.json`, so `clc_daemon.py`'s
+behaviour is unaffected.
+
+### Self-test (real kernel map, no simulation)
+
+```bash
+sudo python3 testclc.py --daemon-path src/user/clc_daemon.py   # monitor must already be running
+```
+
+Forks a real child, confirms it lands in the real `active_kernel_pids` map, hides it from this
+test process's own `/proc` view only, and checks `clc_daemon.py` returns the `ROOTKIT` verdict.
+
 ## Intent-Aware Pipeline for AI Agent Workloads
 
 K-Guard can validate an AI coding agent's file accesses against the task

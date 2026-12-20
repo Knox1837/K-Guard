@@ -1,4 +1,3 @@
-
 import sys
 import json
 from pathlib import Path
@@ -66,11 +65,24 @@ for src, tgt, edata in G.edges(data=True):
 
 nodes_json = json.dumps(nodes)
 edges_json = json.dumps(edges)
-try:
-    d3_js = urllib.request.urlopen("https://d3js.org/d3.v7.min.js", timeout=10).read().decode()
-except Exception:
+D3_CACHE = OUTPUT_DIR / "d3.v7.min.js"
+d3_js = None
+if D3_CACHE.exists():
+    d3_js = D3_CACHE.read_text()
+else:
+    for url in ("https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js",
+                "https://unpkg.com/d3@7/dist/d3.min.js",
+                "https://d3js.org/d3.v7.min.js"):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            d3_js = urllib.request.urlopen(req, timeout=10).read().decode()
+            D3_CACHE.write_text(d3_js)
+            break
+        except Exception:
+            continue
+if d3_js is None:
     print("WARNING: Could not fetch D3 from CDN.", file=sys.stderr)
-    d3_js = "console.error('D3 failed to load');"
+    d3_js = "document.body.innerHTML='D3 failed to load (no network)';"
 html = f"""<!DOCTYPE html>
 <html>
 <head>
@@ -112,7 +124,7 @@ html = f"""<!DOCTYPE html>
 const nodes = {nodes_json};
 const edges = {edges_json};
 
-const svg = d3.select("#svg#graph");
+const svg = d3.select("#graph");
 const width  = window.innerWidth;
 const height = window.innerHeight;
 const tip    = document.getElementById("tooltip");

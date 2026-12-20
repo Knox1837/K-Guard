@@ -210,6 +210,11 @@ def run_detection(G: nx.DiGraph):
     # A process forked (directly or indirectly) by a HIGH process is suspect too: children of a reverse
     # shell often look like ordinary processes on their own. Depth/size are capped (see INHERIT_* above).
     inherited = {}
+    children_of = {seed: [] for seed in seeds}   # seed -> ordered list of its inherited descendants, for the
+                                                  # compact nested display below (one full block per seed, not
+                                                  # one per descendant).
+    direct_parent_of = {}   # descendant -> the process that DIRECTLY forked it (may be another descendant,
+                             # not necessarily the seed), so the chain can be followed hop by hop in the report.
     for seed in seeds:
         frontier, found = [seed], 0
         for _ in range(INHERIT_MAX_DEPTH):
@@ -219,18 +224,37 @@ def run_detection(G: nx.DiGraph):
                     if (G.edges[parent, child].get("relation") == "FORKED" and child not in high
                             and child not in inherited and found < INHERIT_MAX_PER_SEED):
                         inherited[child] = seed
+                        direct_parent_of[child] = parent
+                        children_of[seed].append(child)
                         nxt.append(child)
                         found += 1
             frontier = nxt
+
+    def _exec_target(proc_node):
+        """Basename of the program a process execve'd, if the graph has an EXECUTES edge for it."""
+        targets = [v for _, v, d in G.out_edges(proc_node, data=True) if d.get("relation") == "EXECUTES"]
+        return targets[0].rsplit("/", 1)[-1] if targets else None
+
+    def _child_critical_bits(child_node, j):
+        """Short critical markers for ONE nested descendant row (not the detailed parent block above)."""
+        bits = []
+        if X[j][sensitive_idx] == 1:
+            bits.append("touched a sensitive target")
+        if X[j][correlated_idx] == 1:
+            bits.append("read-then-exfil pattern")
+        label = G.nodes[child_node].get("security_label")
+        if label:
+            bits.append(f"KERNEL VERDICT: {label}")
+        return bits
 
     low = []
     for i, node in enumerate(node_list):
         sec_label = G.nodes[node].get("security_label")
         ml_flagged = predictions[i] == -1
-        if node not in high and node not in inherited:
-            if ml_flagged:
+        if node not in high:
+            if node not in inherited and ml_flagged:
                 low.append(i)
-            continue
+            continue  # inherited descendants are reported nested under their seed, below, not standalone
 
         comm = comms[i]
         print(f"[ANOMALY DETECTED] Process: {node}  comm={comm!r}")
@@ -243,8 +267,6 @@ def run_detection(G: nx.DiGraph):
                   f"which opened a sensitive file)")
         else:
             print(f"   -> TIER: HIGH (inherited)")
-        if node in inherited:
-            print(f"   -> INHERITED: descendant of flagged process {inherited[node]}")
         if ml_flagged:
             flagged_by = []
             if if_predictions[i] == -1:
@@ -279,6 +301,21 @@ def run_detection(G: nx.DiGraph):
         else:
             print("   -> ROOT CAUSE: no traceable parent — this process is the root")
         print(f"   -> MTTRC: {mttrc_ms:.3f} ms")
+
+        kids = children_of.get(node, [])
+        if kids:
+            print(f"   -> Descendants of flagged process ({len(kids)}):")
+            for child in kids:
+                j = row_of[child]
+                child_comm = comms[j]
+                ran = _exec_target(child)
+                line = f"      - {child}  parent={direct_parent_of[child]}  comm={child_comm!r}"
+                if ran and ran != child_comm:
+                    line += f"  ran={ran!r}"
+                bits = _child_critical_bits(child, j)
+                if bits:
+                    line += f"   [CRITICAL: {', '.join(bits)}]"
+                print(line)
 
     if low:
         print(f"\nLOW-CONFIDENCE ML-ONLY FLAGS ({len(low)}): no semantic signal, not counted as alerts")

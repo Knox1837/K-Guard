@@ -46,6 +46,7 @@ class KGuardGUI:
         self.root.configure(bg=BG)
         self.root.geometry("1280x820")
         self.root.minsize(960, 640)
+        self._maximize()
 
         # Process handles
         self._monitor_proc  = None
@@ -67,6 +68,17 @@ class KGuardGUI:
 
         self._build_ui()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _maximize(self):
+        """Start with the window maximized (title bar and window buttons kept)."""
+        try:
+            self.root.attributes("-zoomed", True)      # Linux / X11
+        except tk.TclError:
+            try:
+                self.root.state("zoomed")              # Windows / some others
+            except tk.TclError:
+                self.root.geometry(f"{self.root.winfo_screenwidth()}x"
+                                   f"{self.root.winfo_screenheight()}+0+0")
 
     def _build_ui(self):
         self._build_topbar()

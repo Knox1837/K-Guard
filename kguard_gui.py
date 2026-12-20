@@ -1,3 +1,4 @@
+from typing import Iterable, Literal, cast
 import tkinter as tk
 from tkinter import ttk, scrolledtext, messagebox
 import subprocess
@@ -5,9 +6,6 @@ import threading
 import os
 import sys
 import signal
-import time
-import json
-import webbrowser
 from pathlib import Path
 from datetime import datetime
 
@@ -109,8 +107,8 @@ class KGuardGUI:
 
         def _bind_wheel(_e):
             canvas.bind_all("<MouseWheel>", lambda e: _scroll(-1 if e.delta > 0 else 1))
-            canvas.bind_all("<Button-4>", lambda e: _scroll(-1))
-            canvas.bind_all("<Button-5>", lambda e: _scroll(1))
+            canvas.bind_all("<Button-4>", lambda _e: _scroll(-1))
+            canvas.bind_all("<Button-5>", lambda _e: _scroll(1))
 
         def _unbind_wheel(_e):
             for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
@@ -283,7 +281,7 @@ class KGuardGUI:
         return tk.Button(parent, text=text, bg=PANEL, fg=color,
                          activebackground=BORDER, activeforeground=color,
                          font=FONT_UI, bd=0, pady=pad, cursor="hand2",
-                         command=cmd, state=state, relief=tk.FLAT,
+                         command=cmd, state=cast(Literal['normal', 'active', 'disabled'], state), relief=tk.FLAT,
                          highlightthickness=1, highlightbackground=BORDER)
 
     def _section(self, parent, title):
@@ -393,7 +391,8 @@ class KGuardGUI:
                 cwd=str(KGUARD_DIR),
                 env={**os.environ, "KGUARD_ENFORCE": mode, "KGUARD_ENFORCE_SUDO": "1"},
             )
-            self._monitor_proc.stdout.close()
+            if self._monitor_proc.stdout:
+                self._monitor_proc.stdout.close()
 
         except Exception as e:
             self._log(self._event_log, f"Failed to start: {e}", "alert")
@@ -410,7 +409,7 @@ class KGuardGUI:
 
     def _read_engine_stdout(self):
         """Read graphengine stdout — parse stats, route to Graph Engine tab."""
-        for line in self._engine_proc.stdout:
+        for line in cast(Iterable[str], getattr(self._engine_proc, 'stdout')):
             line = line.rstrip()
             if not line:
                 continue
@@ -447,7 +446,7 @@ class KGuardGUI:
 
     def _read_engine_stderr(self):
         """Read graphengine stderr (import errors, tracebacks) → Graph Engine tab."""
-        for line in self._engine_proc.stderr:
+        for line in cast(Iterable[str], getattr(self._engine_proc, 'stderr')):
             line = line.rstrip()
             if line:
                 self._log_raw(self._graph_log, f"[ERR] {line}", "alert")
@@ -456,7 +455,7 @@ class KGuardGUI:
         """Read monitor binary stderr → Live Events tab.
         This is where the C binary prints its status / BPF debug messages.
         The JSON event stream goes to graphengine via stdout pipe."""
-        for raw in self._monitor_proc.stderr:
+        for raw in cast(Iterable[bytes], getattr(self._monitor_proc, 'stderr')):
             line = raw.decode(errors="replace").rstrip()
             if not line:
                 continue
@@ -749,7 +748,7 @@ class KGuardGUI:
             self._log(self._clc_log, "CLC Daemon stopped.", "warn")
 
     def _read_clc_stdout(self):
-        for line in self._clc_proc.stdout:
+        for line in cast(Iterable[str], getattr(self._clc_proc, 'stdout')):
             if not self._clc_running: break
             tag = "alert" if "CRITICAL" in line or "HIDDEN" in line else "info"
             self._log_raw(self._clc_log, line.rstrip(), tag)
@@ -795,7 +794,8 @@ class KGuardGUI:
 
 if __name__ == "__main__":
     try:
-        from PIL import Image, ImageTk  
+        import importlib.util
+        importlib.util.find_spec('PIL.ImageTk')
     except ImportError:
         pass  
 

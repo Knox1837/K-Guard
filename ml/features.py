@@ -10,6 +10,15 @@ import numpy as np
 
 from . import config
 
+# ml.config puts src/user on sys.path, so this import works once config is loaded.
+from sensitive_paths import get_sensitive_paths_config  # noqa: E402
+
+# Library/cache paths that merely CONTAIN a sensitive substring (e.g. "credentials" or "/environ" inside
+# site-packages). The graph engine already skips ignore_paths; honour the same lists here so the ML features
+# agree with it. Trade-off (see config/sensitive_paths.yaml): anything listed is a small blind spot.
+_SP_CFG = get_sensitive_paths_config()
+_IGNORE_FRAGMENTS = tuple(dict.fromkeys((*_SP_CFG.ignore_paths, *_SP_CFG.kernel_ignore_paths)))
+
 FEATURE_NAMES = [
     "out_degree",
     "connections",
@@ -36,6 +45,8 @@ def calculate_entropy(s: str) -> float:
 
 
 def _contains_sensitive_keyword(name: str) -> bool:
+    if any(frag in name for frag in _IGNORE_FRAGMENTS):
+        return False
     return any(kw in name for kw in config.SENSITIVE_KEYWORDS)
 
 
@@ -141,11 +152,9 @@ def extract_features(G: nx.DiGraph) -> Tuple[np.ndarray, List, List[str]]:
             if config.LOG_SCALE_BYTES
             else net_stats["total_sent"]
         )
-        send_recv_ratio = (
-            net_stats["total_sent"] / net_stats["total_recv"]
-            if net_stats["total_recv"] > 0
-            else (np.log1p(net_stats["total_sent"]) if net_stats["total_sent"] > 0 else 0.0)
-        )
+        # log-ratio of bytes: bounded, and "no reply" vs "small reply" are on one consistent scale
+        # (the old code mixed log1p(sent) and raw sent/recv in the same column).
+        send_recv_ratio = math.log1p(net_stats["total_sent"]) - math.log1p(net_stats["total_recv"])
 
         sensitive_correlated = _sensitive_read_then_connect(G, node)
 

@@ -42,3 +42,5 @@ benchmarks/*/results/
 
 # OS cruft
 .DS_Store
+
+fps.csv

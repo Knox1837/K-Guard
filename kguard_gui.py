@@ -91,9 +91,33 @@ class KGuardGUI:
                  bg=PANEL, fg=TEXT_DIM, font=FONT_UI).pack(side=tk.RIGHT, padx=4)
 
     def _build_left_panel(self, parent):
-        left = tk.Frame(parent, bg=BG, width=230)
-        left.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10), pady=10)
-        left.pack_propagate(False)
+        outer = tk.Frame(parent, bg=BG, width=230)
+        outer.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10), pady=10)
+        outer.pack_propagate(False)
+
+        canvas = tk.Canvas(outer, bg=BG, highlightthickness=0, bd=0)
+        canvas.pack(fill=tk.BOTH, expand=True)
+        left = tk.Frame(canvas, bg=BG)
+        win = canvas.create_window((0, 0), window=left, anchor="nw")
+        left.bind("<Configure>",
+                  lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win, width=e.width))
+
+        def _scroll(delta):
+            if left.winfo_reqheight() > canvas.winfo_height():
+                canvas.yview_scroll(delta, "units")
+
+        def _bind_wheel(_e):
+            canvas.bind_all("<MouseWheel>", lambda e: _scroll(-1 if e.delta > 0 else 1))
+            canvas.bind_all("<Button-4>", lambda e: _scroll(-1))
+            canvas.bind_all("<Button-5>", lambda e: _scroll(1))
+
+        def _unbind_wheel(_e):
+            for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                canvas.unbind_all(seq)
+
+        outer.bind("<Enter>", _bind_wheel)
+        outer.bind("<Leave>", _unbind_wheel)
 
         # Stage 1
         self._section(left, "STAGE 1  —  CAPTURE")
@@ -149,8 +173,8 @@ class KGuardGUI:
         tk.Frame(left, bg=BORDER, height=1).pack(fill=tk.X, pady=12)
         self._gexf_label = tk.Label(left, text=self._gexf_status(),
                                     bg=BG, fg=TEXT_DIM, font=FONT_TINY,
-                                    justify=tk.LEFT, anchor="w")
-        self._gexf_label.pack(anchor="w")
+                                    justify=tk.LEFT, anchor="w", wraplength=210)
+        self._gexf_label.pack(anchor="w", pady=(0, 10))
         self._poll_gexf_status()
 
     def _build_right_panel(self, parent):
@@ -353,9 +377,7 @@ class KGuardGUI:
         self._log(self._graph_log, "Graph engine initializing...", "info")
 
         try:
-            # Only the eBPF monitor itself needs root — requested here via
-            # a scoped sudo call, not for the whole app. sudo will prompt
-            # on the controlling terminal (not through this GUI) if needed.
+            # Only the eBPF monitor itself needs root - requested here via a scoped sudo call, not for the whole app. sudo will prompt on the controlling terminal (not through this GUI) if needed.
             self._monitor_proc = subprocess.Popen(
                 ["sudo", str(MONITOR_BIN)] + (["--kernel-enforce", "deny"] if mode == "deny" else []),
                 stdout=subprocess.PIPE,

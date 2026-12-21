@@ -52,6 +52,8 @@ def _contains_sensitive_keyword(name: str) -> bool:
 
 def _edge_timestamp(data: dict):
     ts = data.get("timestamp")
+    if ts is None:
+        return None
     try:
         return float(ts)
     except (TypeError, ValueError):
@@ -71,10 +73,11 @@ def _network_edge_stats(G: nx.DiGraph, node) -> dict:
         destinations.add(target)
         total_sent += float(data.get("bytes_sent") or 0)
         total_recv += float(data.get("bytes_recv") or 0)
-
-        port = data.get("dest_port") or G.nodes.get(target, {}).get("port")
+        
         try:
-            port = int(port)
+            port = data.get("dest_port") or G.nodes.get(target, {}).get("port")
+            if port is not None:
+                port = int(port)
         except (TypeError, ValueError):
             port = None
         if port is not None and port not in config.WELL_KNOWN_PORTS:

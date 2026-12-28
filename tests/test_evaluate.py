@@ -1,0 +1,148 @@
+"""
+Checks the scoreboard in ml/evaluate.py on small synthetic captures: how clean sessions are counted
+and how an attack process is classified (self / ancestor / descendant / missed / not identified).
+
+Run: python3 -m pytest tests/test_evaluate.py
+(needs networkx, scikit-learn==1.9.0, joblib and ml/models/baseline_model.joblib. No root required.)
+"""
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+nx = pytest.importorskip("networkx")
+pytest.importorskip("sklearn")
+pytest.importorskip("joblib")
+
+from ml import detector, evaluate  # noqa: E402
+
+if not detector.MODEL_PATH.exists():
+    pytest.skip(f"no trained model at {detector.MODEL_PATH}; run `python3 -m ml.train` first",
+                allow_module_level=True)
+
+S = 1_000_000_000
+SECRET = "/home/u/.ssh/id_rsa"
+
+
+def _proc(G, name, comm="python3", **attrs):
+    G.add_node(name, type="process", comm=comm, **attrs)
+    return name
+
+
+def _connect(G, proc, port, ts, ip="127.0.0.1"):
+    target = f"{ip}:{port}"
+    G.add_node(target, type="network_socket", ip=ip, port=port)
+    G.add_edge(proc, target, relation="CONNECTED_TO", dest_port=port, timestamp=ts)
+
+
+def _attack_graph() -> "nx.DiGraph":
+    G = nx.DiGraph()
+    G.add_node(SECRET, type="file_data")
+
+    # self: reads a secret, then connects to the loopback listener (rule 1).
+    me = _proc(G, "self")
+    G.add_edge(me, SECRET, relation="OPENS", fd=3, timestamp=1 * S)
+    _connect(G, me, 4444, 2 * S)
+
+    # ancestor: the connecting process is clean, the process that forked it carries a kernel label.
+    parent = _proc(G, "labelled-parent", comm="sh", security_label="CRITICAL_REVERSE_SHELL_FD_REDIRECT")
+    G.add_edge(parent, _proc(G, "via-ancestor"), relation="FORKED", timestamp=1 * S)
+    _connect(G, "via-ancestor", 4445, 2 * S)
+
+    # descendant: the connecting process is clean, a grandchild carries a kernel label.
+    top = _proc(G, "via-descendant")
+    _connect(G, top, 4446, 1 * S)
+    G.add_edge(top, _proc(G, "mid"), relation="FORKED", timestamp=2 * S)
+    G.add_edge("mid", _proc(G, "labelled-grandchild", comm="sh", security_label="PRIVILEGE_ESCALATION"),
+               relation="FORKED", timestamp=3 * S)
+
+    # missed: connects to the listener, nothing in its lineage is HIGH.
+    _connect(G, _proc(G, "missed"), 4447, 1 * S)
+
+    # not an attack process: loopback on a well-known port, and a remote address.
+    _connect(G, _proc(G, "local-https"), 443, 1 * S)
+    _connect(G, _proc(G, "remote"), 4444, 1 * S, ip="203.0.113.77")
+    return G
+
+
+@pytest.fixture(scope="module")
+def model():
+    return detector.load_model()
+
+
+def _write(tmp_path, name, G):
+    path = tmp_path / name
+    nx.write_gexf(G, path)
+    return path
+
+
+def test_attack_process_classification(tmp_path, model):
+    result = evaluate.evaluate_attack(_write(tmp_path, "a.gexf", _attack_graph()), model)
+    by_node = {a["node"]: a for a in result["attack_processes"]}
+
+    assert set(by_node) == {"self", "via-ancestor", "via-descendant", "missed"}
+    assert (by_node["self"]["via"], by_node["self"]["high_reason"]) == ("self", "rule1")
+    assert (by_node["via-ancestor"]["via"], by_node["via-ancestor"]["high_node"]) == ("ancestor", "labelled-parent")
+    assert by_node["via-ancestor"]["nested_under"] == "labelled-parent"
+    assert (by_node["via-descendant"]["via"], by_node["via-descendant"]["high_node"]) == (
+        "descendant", "labelled-grandchild")
+    assert (by_node["missed"]["via"], by_node["missed"]["detected"]) == ("missed", False)
+    assert by_node["missed"]["high_node"] is None
+
+    assert (result["n_attack_processes"], result["n_detected"], result["detected"]) == (4, 3, False)
+    assert result["high_blocks"] == 3 and result["other_high_blocks"] == 0
+
+
+def test_explicit_sink_replaces_the_loopback_default(tmp_path, model):
+    path = _write(tmp_path, "a.gexf", _attack_graph())
+    result = evaluate.evaluate_attack(path, model, frozenset({"203.0.113.77:4444"}))
+    assert [a["node"] for a in result["attack_processes"]] == ["remote"]
+    assert result["detected"] is False
+    assert result["other_high_blocks"] == 3
+
+
+def test_capture_without_an_identifiable_attack_is_not_scored(tmp_path, model):
+    G = nx.DiGraph()
+    _proc(G, "kl", comm="sh", security_label="CRITICAL_REVERSE_SHELL_FD_REDIRECT")
+    result = evaluate.evaluate_attack(_write(tmp_path, "a.gexf", G), model)
+    assert result["attack_processes"] == [] and result["detected"] is None
+    assert result["high_blocks"] == 1
+
+
+def test_run_evaluation_counts_blocks_not_nested_descendants(tmp_path, model):
+    clean_dir, attack_dir = tmp_path / "clean", tmp_path / "attacks"
+    clean_dir.mkdir()
+    attack_dir.mkdir()
+
+    G = nx.DiGraph()
+    G.add_node(SECRET, type="file_data")
+    fp = _proc(G, "fp", comm="apt")
+    G.add_edge(fp, SECRET, relation="OPENS", fd=3, timestamp=1 * S)
+    _connect(G, fp, 443, 2 * S, ip="203.0.113.77")
+    for k in range(3):
+        G.add_edge(fp, _proc(G, f"kid-{k}"), relation="FORKED", timestamp=3 * S)
+    _proc(G, "labelled", comm="sudo", security_label="PRIVILEGE_ESCALATION")
+    _proc(G, "quiet", comm="bash")
+    _write(clean_dir, "s1.gexf", G)
+    _write(attack_dir, "a1.gexf", _attack_graph())
+
+    report = evaluate.run_evaluation(clean_dir, attack_dir)
+    session = report["clean"][0]
+    assert session["high_blocks"] == 2 and session["nested_descendants"] == 3
+    assert session["high_by_reason"] == {"kernel_label": 1, "rule1": 1}
+    assert session["high_by_comm"] == {"apt": 1, "sudo": 1}
+    assert session["high_by_reason_and_comm"] == {"kernel_label:sudo": 1, "rule1:apt": 1}
+
+    s = report["summary"]
+    assert (s["clean_sessions"], s["clean_high_blocks"], s["clean_nested_descendants"]) == (1, 2, 3)
+    assert (s["attack_processes"], s["attack_processes_detected"]) == (4, 3)
+    assert (s["attack_captures_scored"], s["attack_captures_detected"]) == (1, 0)
+
+    json.dumps(report)                                   # JSON-safe
+    table = evaluate.render_table(report)
+    assert "s1.gexf" in table and "MISSED" in table and "3/4" in table

@@ -4,7 +4,9 @@ Loads the saved CPG, extracts features via ml/features.py, fits an IsolationFore
 
 import sys
 import os
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, Dict, List, Optional
 
 import networkx as nx
 import numpy as np
@@ -116,9 +118,91 @@ def score_ensemble(X: np.ndarray, clf, lof, dbscan, meta: dict, min_votes: int =
     }
 
 
-def run_detection(G: nx.DiGraph):
+@dataclass
+class Descendant:
+    """A process forked (directly or indirectly) by a HIGH seed; reported nested under it, not standalone."""
+    node: Any
+    row: int                 # index into Analysis.X / node_list
+    parent: Any              # the process that DIRECTLY forked it (may be another descendant, not the seed)
+    comm: str
+    ran: Optional[str]       # basename of the program it execve'd, if the graph has an EXECUTES edge
+    critical: List[str]      # short critical markers ("touched a sensitive target", ...)
+
+
+@dataclass
+class HighProcess:
+    node: Any
+    row: int
+    comm: str
+    # Why it is HIGH, in the precedence the report uses: "rule1" (same process read a sensitive file then
+    # connected out), "rule2" (split attack: this is the parent that opened the file), "kernel_label"
+    # (kernel/intent engine labelled it), "rule2_child" (the forked child that made rule 2's connection).
+    reason: str
+    rule_text: Optional[str]
+    security_label: Optional[str]
+    split_parent: Optional[Any]
+    votes: Dict[str, bool]   # per-model anomaly votes: {"IF": ..., "LOF": ..., "DBSCAN": ...}
+    ml_flagged: bool         # ensemble verdict (>= MIN_VOTES)
+    descendants: List[Descendant]
+    root_cause: Any
+    causal_chain: List[Any]
+    mttrc_ms: float
+
+
+@dataclass
+class LowFlag:
+    """Flagged only by the ML ensemble, with no semantic signal."""
+    node: Any
+    row: int
+    comm: str
+    models: List[str]        # which models voted, e.g. ["LOF", "DBSCAN"]
+
+
+@dataclass
+class Analysis:
+    X: np.ndarray
+    node_list: List[Any]
+    feature_names: List[str]
+    comms: List[str] = field(default_factory=list)
+    meta: Optional[dict] = None
+    ensemble: Optional[dict] = None      # score_ensemble() output: per-model scores/predictions per row
+    high: List[HighProcess] = field(default_factory=list)   # in node_list order
+    low: List[LowFlag] = field(default_factory=list)        # in node_list order, uncapped
+
+    def to_dict(self) -> dict:
+        """JSON-serialisable summary (node ids become strings)."""
+        return {
+            "n_processes": len(self.node_list),
+            "min_votes": self.ensemble["min_votes"] if self.ensemble else None,
+            "model_votes": {
+                name: int((self.ensemble[key] == -1).sum()) if self.ensemble else 0
+                for name, key in _MODEL_KEYS
+            },
+            "high": [
+                {
+                    "node": str(h.node), "comm": h.comm, "reason": h.reason, "rule_text": h.rule_text,
+                    "security_label": h.security_label,
+                    "split_parent": None if h.split_parent is None else str(h.split_parent),
+                    "votes": h.votes, "ml_flagged": h.ml_flagged,
+                    "root_cause": None if h.root_cause is None else str(h.root_cause),
+                    "descendants": [
+                        {"node": str(d.node), "parent": str(d.parent), "comm": d.comm, "ran": d.ran,
+                         "critical": d.critical}
+                        for d in h.descendants
+                    ],
+                }
+                for h in self.high
+            ],
+            "low": [{"node": str(l.node), "comm": l.comm, "models": l.models} for l in self.low],
+        }
+
+
+_MODEL_KEYS = (("IF", "if_predictions"), ("LOF", "lof_predictions"), ("DBSCAN", "dbscan_predictions"))
+
+
+def analyze(G: nx.DiGraph, features=None, model=None) -> Analysis:
     """
-    Runs the detector on the given causal provenance graph and prints a report.
+    Runs the detector on the given causal provenance graph and returns structured results (prints nothing).
 
     Two tiers:
       HIGH  - a semantic rule fired (sensitive read followed by an outbound connection, comm not
@@ -126,36 +210,20 @@ def run_detection(G: nx.DiGraph):
               a HIGH process. These are the alerts.
       LOW   - flagged only by the ML ensemble, with no semantic signal. Listed briefly at the end and
               NOT used as a seed for descendant inheritance (one noisy ML flag used to become ~11 alerts).
+
+    `features` is an optional precomputed extract_features(G) result and `model` an optional load_model()
+    result, so callers that already have them (run_detection, ml/evaluate.py) don't redo the work.
     """
-    X, node_list, feature_names = extract_features(G)
-    print(f"Advanced data matrix prepared. Evaluated {X.shape[0]} footprints "
-          f"with {X.shape[1]} metrics each: {feature_names}")
-
+    X, node_list, feature_names = features if features is not None else extract_features(G)
     if X.shape[0] == 0:
-        print("No process nodes found in graph")
-        return
+        return Analysis(X=X, node_list=node_list, feature_names=feature_names)
 
-    clf, lof, dbscan, meta = load_model()
-    threshold = meta["threshold"]
-    print(f"Using baseline model trained {meta['trained_at']} "
-          f"(threshold={threshold:.4f}, target FPR={meta['threshold_fpr_target']:.2%})")
+    clf, lof, dbscan, meta = model if model is not None else load_model()
 
     result = score_ensemble(X, clf, lof, dbscan, meta)
-    scores = result["if_scores"]
-    if_predictions = result["if_predictions"]
-    lof_scores = result["lof_scores"]
-    lof_predictions = result["lof_predictions"]
-    dbscan_scores = result["dbscan_scores"]
-    dbscan_predictions = result["dbscan_predictions"]
     predictions = result["predictions"]
 
-    print("\nK-GUARD ML CONTENT-AWARE THREAT REPORT")
-    mttrc_samples = []
-    len_idx = feature_names.index("max_len")
-    entropy_idx = feature_names.index("max_entropy")
     sensitive_idx = feature_names.index("contains_sensitive")
-    sent_idx = feature_names.index("total_bytes_sent_log")
-    ratio_idx = feature_names.index("send_recv_ratio")
     correlated_idx = feature_names.index("sensitive_read_then_connect")
     uncommon_idx = feature_names.index("connected_uncommon_port")
 
@@ -171,7 +239,7 @@ def run_detection(G: nx.DiGraph):
             return None
         # Rule 1: the same process read a sensitive file and then connected out.
         if X[i][correlated_idx] == 1:
-            return "sensitive file read followed by outbound connection"
+            return "rule1", "sensitive file read followed by outbound connection"
         # Rule 2 (split attack): the process opened a STRONG sensitive file and, shortly after, a DIRECT forked child
         # connected to an uncommon port, so neither process shows both halves on its own. Timestamps are
         # required (missing => no match), and only direct children count: matching any descendant flagged
@@ -195,8 +263,8 @@ def run_detection(G: nx.DiGraph):
             if matches:
                 for child in matches:
                     split_child[child] = node
-                return (f"sensitive file opened; forked child {matches[0]} connected to an uncommon "
-                        f"port within {SPLIT_WINDOW_NS // 10**9}s")
+                return "rule2", (f"sensitive file opened; forked child {matches[0]} connected to an uncommon "
+                                 f"port within {SPLIT_WINDOW_NS // 10**9}s")
         return None
 
     rule_reason = {n: _rule_reason(i, n) for i, n in enumerate(node_list)}
@@ -211,7 +279,7 @@ def run_detection(G: nx.DiGraph):
     # shell often look like ordinary processes on their own. Depth/size are capped (see INHERIT_* above).
     inherited = {}
     children_of = {seed: [] for seed in seeds}   # seed -> ordered list of its inherited descendants, for the
-                                                  # compact nested display below (one full block per seed, not
+                                                  # compact nested display (one full block per seed, not
                                                   # one per descendant).
     direct_parent_of = {}   # descendant -> the process that DIRECTLY forked it (may be another descendant,
                              # not necessarily the seed), so the chain can be followed hop by hop in the report.
@@ -236,7 +304,7 @@ def run_detection(G: nx.DiGraph):
         return targets[0].rsplit("/", 1)[-1] if targets else None
 
     def _child_critical_bits(child_node, j):
-        """Short critical markers for ONE nested descendant row (not the detailed parent block above)."""
+        """Short critical markers for ONE nested descendant row (not the detailed parent block)."""
         bits = []
         if X[j][sensitive_idx] == 1:
             bits.append("touched a sensitive target")
@@ -247,33 +315,83 @@ def run_detection(G: nx.DiGraph):
             bits.append(f"KERNEL VERDICT: {label}")
         return bits
 
-    low = []
+    def _votes(i):
+        return {name: bool(result[key][i] == -1) for name, key in _MODEL_KEYS}
+
+    analysis = Analysis(X=X, node_list=node_list, feature_names=feature_names, comms=comms,
+                        meta=meta, ensemble=result)
     for i, node in enumerate(node_list):
         sec_label = G.nodes[node].get("security_label")
-        ml_flagged = predictions[i] == -1
+        ml_flagged = bool(predictions[i] == -1)
+        votes = _votes(i)
         if node not in high:
             if node not in inherited and ml_flagged:
-                low.append(i)
-            continue  # inherited descendants are reported nested under their seed, below, not standalone
+                analysis.low.append(LowFlag(node=node, row=i, comm=comms[i],
+                                            models=[name for name, hit in votes.items() if hit]))
+            continue  # inherited descendants are reported nested under their seed, not standalone
 
-        comm = comms[i]
-        print(f"[ANOMALY DETECTED] Process: {node}  comm={comm!r}")
         if rule_reason[node]:
-            print(f"   -> TIER: HIGH (rule: {rule_reason[node]})")
+            reason, rule_text = rule_reason[node]
+        elif sec_label:
+            reason, rule_text = "kernel_label", None
+        else:
+            reason, rule_text = "rule2_child", None
+
+        root, chain, mttrc_ms = find_root_cause(G, node)
+        analysis.high.append(HighProcess(
+            node=node, row=i, comm=comms[i], reason=reason, rule_text=rule_text,
+            security_label=sec_label or None, split_parent=split_child.get(node),
+            votes=votes, ml_flagged=ml_flagged,
+            descendants=[
+                Descendant(node=child, row=row_of[child], parent=direct_parent_of[child],
+                           comm=comms[row_of[child]], ran=_exec_target(child),
+                           critical=_child_critical_bits(child, row_of[child]))
+                for child in children_of.get(node, [])
+            ],
+            root_cause=root, causal_chain=chain, mttrc_ms=mttrc_ms,
+        ))
+    return analysis
+
+
+def print_report(G: nx.DiGraph, analysis: Analysis) -> None:
+    """Prints the threat report for an analyze() result (everything after the feature-matrix line)."""
+    X, feature_names, meta, result = analysis.X, analysis.feature_names, analysis.meta, analysis.ensemble
+    threshold = meta["threshold"]
+    print(f"Using baseline model trained {meta['trained_at']} "
+          f"(threshold={threshold:.4f}, target FPR={meta['threshold_fpr_target']:.2%})")
+
+    scores = result["if_scores"]
+    lof_scores = result["lof_scores"]
+    dbscan_scores = result["dbscan_scores"]
+
+    print("\nK-GUARD ML CONTENT-AWARE THREAT REPORT")
+    mttrc_samples = []
+    len_idx = feature_names.index("max_len")
+    entropy_idx = feature_names.index("max_entropy")
+    sensitive_idx = feature_names.index("contains_sensitive")
+    sent_idx = feature_names.index("total_bytes_sent_log")
+    ratio_idx = feature_names.index("send_recv_ratio")
+    correlated_idx = feature_names.index("sensitive_read_then_connect")
+
+    for h in analysis.high:
+        i, node, sec_label = h.row, h.node, h.security_label
+        print(f"[ANOMALY DETECTED] Process: {node}  comm={h.comm!r}")
+        if h.rule_text:
+            print(f"   -> TIER: HIGH (rule: {h.rule_text})")
         elif sec_label:
             print("   -> TIER: HIGH (kernel/intent verdict)")
-        elif node in split_child:
-            print(f"   -> TIER: HIGH (uncommon-port connect by child of {split_child[node]}, "
+        elif h.split_parent is not None:
+            print(f"   -> TIER: HIGH (uncommon-port connect by child of {h.split_parent}, "
                   f"which opened a sensitive file)")
         else:
             print(f"   -> TIER: HIGH (inherited)")
-        if ml_flagged:
+        if h.ml_flagged:
             flagged_by = []
-            if if_predictions[i] == -1:
+            if h.votes["IF"]:
                 flagged_by.append(f"IsolationForest (score={scores[i]:.4f})")
-            if lof_predictions[i] == -1:
+            if h.votes["LOF"]:
                 flagged_by.append(f"LOF (score={lof_scores[i]:.4f})")
-            if dbscan_predictions[i] == -1:
+            if h.votes["DBSCAN"]:
                 flagged_by.append(f"DBSCAN (score={dbscan_scores[i]:.4f})")
             print(f"   -> Flagged by: {', '.join(flagged_by)}")
         if sec_label:
@@ -292,7 +410,7 @@ def run_detection(G: nx.DiGraph):
             print(f"   -> Outbound data sent (log-scaled): {X[i][sent_idx]:.2f}, "
                   f"log send/recv ratio: {X[i][ratio_idx]:.2f}")
 
-        root, chain, mttrc_ms = find_root_cause(G, node)
+        root, chain, mttrc_ms = h.root_cause, h.causal_chain, h.mttrc_ms
         mttrc_samples.append(mttrc_ms)
 
         if root is not None and root != node:
@@ -302,27 +420,22 @@ def run_detection(G: nx.DiGraph):
             print("   -> ROOT CAUSE: no traceable parent — this process is the root")
         print(f"   -> MTTRC: {mttrc_ms:.3f} ms")
 
-        kids = children_of.get(node, [])
+        kids = h.descendants
         if kids:
             print(f"   -> Descendants of flagged process ({len(kids)}):")
-            for child in kids:
-                j = row_of[child]
-                child_comm = comms[j]
-                ran = _exec_target(child)
-                line = f"      - {child}  parent={direct_parent_of[child]}  comm={child_comm!r}"
-                if ran and ran != child_comm:
-                    line += f"  ran={ran!r}"
-                bits = _child_critical_bits(child, j)
-                if bits:
-                    line += f"   [CRITICAL: {', '.join(bits)}]"
+            for d in kids:
+                line = f"      - {d.node}  parent={d.parent}  comm={d.comm!r}"
+                if d.ran and d.ran != d.comm:
+                    line += f"  ran={d.ran!r}"
+                if d.critical:
+                    line += f"   [CRITICAL: {', '.join(d.critical)}]"
                 print(line)
 
+    low = analysis.low
     if low:
         print(f"\nLOW-CONFIDENCE ML-ONLY FLAGS ({len(low)}): no semantic signal, not counted as alerts")
-        for i in low[:LOW_CONF_PRINT_CAP]:
-            models = [name for name, p in (("IF", if_predictions), ("LOF", lof_predictions),
-                                           ("DBSCAN", dbscan_predictions)) if p[i] == -1]
-            print(f"   - {node_list[i]} comm={comms[i]!r} flagged by {'+'.join(models)}")
+        for l in low[:LOW_CONF_PRINT_CAP]:
+            print(f"   - {l.node} comm={l.comm!r} flagged by {'+'.join(l.models)}")
         if len(low) > LOW_CONF_PRINT_CAP:
             print(f"   ... and {len(low) - LOW_CONF_PRINT_CAP} more")
 
@@ -330,6 +443,20 @@ def run_detection(G: nx.DiGraph):
         mean_mttrc = sum(mttrc_samples) / len(mttrc_samples)
         print(f"\nMean Time To Root Cause across {len(mttrc_samples)} alert(s): "
               f"{mean_mttrc:.3f} ms")
+
+
+def run_detection(G: nx.DiGraph):
+    """Runs the detector on the given causal provenance graph and prints a report (see analyze())."""
+    features = extract_features(G)
+    X, _, feature_names = features
+    print(f"Advanced data matrix prepared. Evaluated {X.shape[0]} footprints "
+          f"with {X.shape[1]} metrics each: {feature_names}")
+
+    if X.shape[0] == 0:
+        print("No process nodes found in graph")
+        return
+
+    print_report(G, analyze(G, features=features))
 
 def main():
     G = load_graph()

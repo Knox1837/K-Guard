@@ -58,7 +58,7 @@ def _attack_graph() -> "nx.DiGraph":
     top = _proc(G, "via-descendant")
     _connect(G, top, 4446, 1 * S)
     G.add_edge(top, _proc(G, "mid"), relation="FORKED", timestamp=2 * S)
-    G.add_edge("mid", _proc(G, "labelled-grandchild", comm="sh", security_label="PRIVILEGE_ESCALATION"),
+    G.add_edge("mid", _proc(G, "labelled-grandchild", comm="sh", security_label="INTENT_VIOLATION"),
                relation="FORKED", timestamp=3 * S)
 
     # missed: connects to the listener, nothing in its lineage is HIGH.
@@ -126,7 +126,8 @@ def test_run_evaluation_counts_blocks_not_nested_descendants(tmp_path, model):
     _connect(G, fp, 443, 2 * S, ip="203.0.113.77")
     for k in range(3):
         G.add_edge(fp, _proc(G, f"kid-{k}"), relation="FORKED", timestamp=3 * S)
-    _proc(G, "labelled", comm="sudo", security_label="PRIVILEGE_ESCALATION")
+    _proc(G, "labelled", comm="sh", security_label="INTENT_VIOLATION")
+    _proc(G, "sudo", comm="sudo", security_label="PRIVILEGE_ESCALATION")     # MEDIUM, not a HIGH block
     _proc(G, "quiet", comm="bash")
     _write(clean_dir, "s1.gexf", G)
     _write(attack_dir, "a1.gexf", _attack_graph())
@@ -135,14 +136,57 @@ def test_run_evaluation_counts_blocks_not_nested_descendants(tmp_path, model):
     session = report["clean"][0]
     assert session["high_blocks"] == 2 and session["nested_descendants"] == 3
     assert session["high_by_reason"] == {"kernel_label": 1, "rule1": 1}
-    assert session["high_by_comm"] == {"apt": 1, "sudo": 1}
-    assert session["high_by_reason_and_comm"] == {"kernel_label:sudo": 1, "rule1:apt": 1}
+    assert session["high_by_comm"] == {"apt": 1, "sh": 1}
+    assert session["high_by_reason_and_comm"] == {"kernel_label:sh": 1, "rule1:apt": 1}
+    assert session["medium_flags"] == 1 and session["medium_by_comm"] == {"sudo": 1}
 
     s = report["summary"]
     assert (s["clean_sessions"], s["clean_high_blocks"], s["clean_nested_descendants"]) == (1, 2, 3)
+    assert s["clean_medium_flags"] == 1
     assert (s["attack_processes"], s["attack_processes_detected"]) == (4, 3)
     assert (s["attack_captures_scored"], s["attack_captures_detected"]) == (1, 0)
 
     json.dumps(report)                                   # JSON-safe
     table = evaluate.render_table(report)
     assert "s1.gexf" in table and "MISSED" in table and "3/4" in table
+
+
+def test_privilege_escalation_only_label_is_medium(capsys):
+    G = nx.DiGraph()
+    G.add_node(SECRET, type="file_data")
+
+    # Label only: MEDIUM, and its child is neither an alert nor a nested descendant.
+    sudo = _proc(G, "sudo", comm="sudo", security_label="PRIVILEGE_ESCALATION", last_uid_change="1000->0")
+    G.add_edge(sudo, _proc(G, "sudo-kid", comm="apt"), relation="FORKED", timestamp=2 * S)
+
+    # Label AND rule 1 on the same process: HIGH, seeds inheritance as before.
+    both = _proc(G, "both", security_label="PRIVILEGE_ESCALATION")
+    G.add_edge(both, SECRET, relation="OPENS", fd=3, timestamp=2 * S)
+    _connect(G, both, 443, 3 * S, ip="203.0.113.77")
+    G.add_edge(both, _proc(G, "both-kid"), relation="FORKED", timestamp=4 * S)
+
+    # Reverse-shell label stays HIGH; a privilege-escalating child is nested under it, not listed as MEDIUM.
+    kl = _proc(G, "kl", comm="sh", security_label="CRITICAL_REVERSE_SHELL_FD_REDIRECT")
+    G.add_edge(kl, _proc(G, "kl-sudo", comm="sudo", security_label="PRIVILEGE_ESCALATION"),
+               relation="FORKED", timestamp=2 * S)
+    _proc(G, "intent", security_label="INTENT_VIOLATION")
+
+    analysis = detector.analyze(G)
+    high = {h.node: h for h in analysis.high}
+    assert {n: h.reason for n, h in high.items()} == {
+        "both": "rule1", "kl": "kernel_label", "intent": "kernel_label"}
+    assert [(m.node, m.security_label, m.uid_change) for m in analysis.medium] == [
+        ("sudo", "PRIVILEGE_ESCALATION", "1000->0")]
+    assert [d.node for d in high["both"].descendants] == ["both-kid"]
+    assert [d.node for d in high["kl"].descendants] == ["kl-sudo"]
+    assert high["kl"].descendants[0].critical == ["KERNEL VERDICT: PRIVILEGE_ESCALATION"]
+    assert all(d.node != "sudo-kid" for h in analysis.high for d in h.descendants)   # MEDIUM seeds nothing
+    assert [m["node"] for m in analysis.to_dict()["medium"]] == ["sudo"]
+
+    capsys.readouterr()
+    detector.run_detection(G)
+    out = capsys.readouterr().out
+    assert "[ANOMALY DETECTED] Process: sudo " not in out
+    assert ("\nMEDIUM: PRIVILEGE ESCALATION ONLY (1): no other signal, not counted as alerts\n"
+            "   - sudo comm='sudo' KERNEL VERDICT: PRIVILEGE_ESCALATION (last uid change 1000->0)\n") in out
+    assert "Mean Time To Root Cause across 3 alert(s)" in out

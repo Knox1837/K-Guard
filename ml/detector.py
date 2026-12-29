@@ -71,6 +71,13 @@ SPLIT_WINDOW_NS = 60 * 1_000_000_000
 # ML-only flags (no semantic signal) are listed as low confidence, capped so they can't flood the report.
 LOW_CONF_PRINT_CAP = 20
 
+# security_label values that only say "this process gained root" (graphengine.py sets PRIVILEGE_ESCALATION on any
+# uid != 0 -> 0 credential change, which every sudo / setuid helper does). On their own they are MEDIUM: shown in
+# the report, not counted as alerts and not used as seeds for descendant inheritance. Every other label
+# (CRITICAL_REVERSE_SHELL_FD_REDIRECT, INTENT_VIOLATION, ROOTKIT_HIDDEN, ...) stays HIGH.
+MEDIUM_ONLY_LABELS = {"PRIVILEGE_ESCALATION"}
+MEDIUM_PRINT_CAP = 20
+
 
 def score_ensemble(X: np.ndarray, clf, lof, dbscan, meta: dict, min_votes: int = MIN_VOTES) -> dict:
     """
@@ -150,6 +157,16 @@ class HighProcess:
 
 
 @dataclass
+class MediumFlag:
+    """Carries only a MEDIUM_ONLY_LABELS kernel label (privilege escalation), with no other signal."""
+    node: Any
+    row: int
+    comm: str
+    security_label: str
+    uid_change: Optional[str]   # e.g. "1000->0", if the graph recorded it
+
+
+@dataclass
 class LowFlag:
     """Flagged only by the ML ensemble, with no semantic signal."""
     node: Any
@@ -167,6 +184,7 @@ class Analysis:
     meta: Optional[dict] = None
     ensemble: Optional[dict] = None      # score_ensemble() output: per-model scores/predictions per row
     high: List[HighProcess] = field(default_factory=list)   # in node_list order
+    medium: List[MediumFlag] = field(default_factory=list)  # in node_list order, uncapped
     low: List[LowFlag] = field(default_factory=list)        # in node_list order, uncapped
 
     def to_dict(self) -> dict:
@@ -193,6 +211,8 @@ class Analysis:
                 }
                 for h in self.high
             ],
+            "medium": [{"node": str(m.node), "comm": m.comm, "security_label": m.security_label,
+                        "uid_change": m.uid_change} for m in self.medium],
             "low": [{"node": str(l.node), "comm": l.comm, "models": l.models} for l in self.low],
         }
 
@@ -204,12 +224,15 @@ def analyze(G: nx.DiGraph, features=None, model=None) -> Analysis:
     """
     Runs the detector on the given causal provenance graph and returns structured results (prints nothing).
 
-    Two tiers:
-      HIGH  - a semantic rule fired (sensitive read followed by an outbound connection, comm not
-              allowlisted) or the kernel/intent engine labelled the process. Also covers descendants of
-              a HIGH process. These are the alerts.
-      LOW   - flagged only by the ML ensemble, with no semantic signal. Listed briefly at the end and
-              NOT used as a seed for descendant inheritance (one noisy ML flag used to become ~11 alerts).
+    Three tiers:
+      HIGH   - a semantic rule fired (sensitive read followed by an outbound connection, comm not
+               allowlisted) or the kernel/intent engine labelled the process (reverse shell / fd redirect,
+               intent violation, ...). Also covers descendants of a HIGH process. These are the alerts.
+      MEDIUM - the only signal is a privilege-escalation label (MEDIUM_ONLY_LABELS: sudo, setuid helpers).
+               Listed after the alerts, not counted as one and NOT used as a seed for descendant
+               inheritance. With another signal on the same process (a rule, or the ML ensemble) it is HIGH.
+      LOW    - flagged only by the ML ensemble, with no semantic signal. Listed briefly at the end and
+               NOT used as a seed for descendant inheritance (one noisy ML flag used to become ~11 alerts).
 
     `features` is an optional precomputed extract_features(G) result and `model` an optional load_model()
     result, so callers that already have them (run_detection, ml/evaluate.py) don't redo the work.
@@ -269,7 +292,15 @@ def analyze(G: nx.DiGraph, features=None, model=None) -> Analysis:
 
     rule_reason = {n: _rule_reason(i, n) for i, n in enumerate(node_list)}
     split_parents = {p for p in split_child.values()}
-    high = ({n for n in node_list if rule_reason[n] or G.nodes[n].get("security_label")}
+
+    def _label_is_high(i, node):
+        label = G.nodes[node].get("security_label")
+        if not label:
+            return False
+        # A privilege-escalation-only label needs another signal on the same process to be HIGH.
+        return label not in MEDIUM_ONLY_LABELS or predictions[i] == -1
+
+    high = ({n for i, n in enumerate(node_list) if rule_reason[n] or _label_is_high(i, n)}
             | set(split_child))
     # Only rule 1 / kernel-label processes seed descendant inheritance. A split-rule parent can be a big
     # long-lived process (terminal, IDE) whose whole subtree is innocent.
@@ -325,13 +356,18 @@ def analyze(G: nx.DiGraph, features=None, model=None) -> Analysis:
         ml_flagged = bool(predictions[i] == -1)
         votes = _votes(i)
         if node not in high:
-            if node not in inherited and ml_flagged:
+            if node not in inherited and sec_label in MEDIUM_ONLY_LABELS:
+                analysis.medium.append(MediumFlag(node=node, row=i, comm=comms[i], security_label=sec_label,
+                                                  uid_change=G.nodes[node].get("last_uid_change")))
+            elif node not in inherited and ml_flagged:
                 analysis.low.append(LowFlag(node=node, row=i, comm=comms[i],
                                             models=[name for name, hit in votes.items() if hit]))
             continue  # inherited descendants are reported nested under their seed, not standalone
 
         if rule_reason[node]:
             reason, rule_text = rule_reason[node]
+        elif node in split_child and sec_label in MEDIUM_ONLY_LABELS and not ml_flagged:
+            reason, rule_text = "rule2_child", None
         elif sec_label:
             reason, rule_text = "kernel_label", None
         else:
@@ -430,6 +466,15 @@ def print_report(G: nx.DiGraph, analysis: Analysis) -> None:
                 if d.critical:
                     line += f"   [CRITICAL: {', '.join(d.critical)}]"
                 print(line)
+
+    medium = analysis.medium
+    if medium:
+        print(f"\nMEDIUM: PRIVILEGE ESCALATION ONLY ({len(medium)}): no other signal, not counted as alerts")
+        for m in medium[:MEDIUM_PRINT_CAP]:
+            uid = f" (last uid change {m.uid_change})" if m.uid_change else ""
+            print(f"   - {m.node} comm={m.comm!r} KERNEL VERDICT: {m.security_label}{uid}")
+        if len(medium) > MEDIUM_PRINT_CAP:
+            print(f"   ... and {len(medium) - MEDIUM_PRINT_CAP} more")
 
     low = analysis.low
     if low:

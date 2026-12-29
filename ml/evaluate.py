@@ -51,7 +51,7 @@ def _sorted_counts(counter: Counter) -> dict:
 
 
 def _summarize(analysis) -> dict:
-    """HIGH blocks (nested descendants are counted separately, not as blocks) and LOW flags."""
+    """HIGH blocks (nested descendants are counted separately, not as blocks), MEDIUM and LOW flags."""
     return {
         "n_processes": len(analysis.node_list),
         "high_blocks": len(analysis.high),
@@ -59,6 +59,8 @@ def _summarize(analysis) -> dict:
         "high_by_comm": _sorted_counts(Counter(h.comm for h in analysis.high)),
         "high_by_reason_and_comm": _sorted_counts(Counter(f"{h.reason}:{h.comm}" for h in analysis.high)),
         "nested_descendants": sum(len(h.descendants) for h in analysis.high),
+        "medium_flags": len(analysis.medium),
+        "medium_by_comm": _sorted_counts(Counter(m.comm for m in analysis.medium)),
         "low_flags": len(analysis.low),
         "low_by_comm": _sorted_counts(Counter(l.comm for l in analysis.low)),
         "model_votes": analysis.to_dict()["model_votes"],
@@ -113,6 +115,7 @@ def evaluate_attack(path: Path, model, sinks: frozenset = frozenset()) -> dict:
     analysis = analyze(G, model=model)
     high = {h.node: h for h in analysis.high}
     nested_under = {d.node: h.node for h in analysis.high for d in h.descendants}
+    medium = {m.node for m in analysis.medium}
 
     attacks = []
     for node, targets in find_attack_processes(G, sinks).items():
@@ -134,6 +137,7 @@ def evaluate_attack(path: Path, model, sinks: frozenset = frozenset()) -> dict:
             "high_node": None if hit is None else str(hit),
             "high_reason": None if hit is None else high[hit].reason,
             "nested_under": None if node not in nested_under else str(nested_under[node]),
+            "medium": node in medium,                      # MEDIUM does not count as caught
             "ml_votes": next(
                 ({name: bool(analysis.ensemble[key][i] == -1)
                   for name, key in (("IF", "if_predictions"), ("LOF", "lof_predictions"),
@@ -201,6 +205,7 @@ def run_evaluation(baseline_dir: Path = BASELINE_DIR, attack_dir: Path = ATTACK_
             "clean_high_by_reason": _sorted_counts(reason_totals),
             "clean_high_by_comm": _sorted_counts(comm_totals),
             "clean_nested_descendants": sum(c["nested_descendants"] for c in clean),
+            "clean_medium_flags": sum(c["medium_flags"] for c in clean),
             "clean_low_flags": sum(c["low_flags"] for c in clean),
             "attack_captures": len(attacks),
             "attack_captures_scored": len(scored),
@@ -225,20 +230,20 @@ def render_table(report: dict) -> str:
     lines = [
         f"Model trained {report['run']['model_trained_at']}  sha256={report['run']['model_sha256'][:12]}",
         "",
-        "CLEAN SESSIONS (every HIGH block is a false positive; nested descendants not counted as blocks)",
-        f"{'session':<40} {'procs':>6} {'HIGH':>5} {'nested':>7} {'LOW':>4}  by reason / by comm",
+        "CLEAN SESSIONS (every HIGH block is a false positive; nested descendants and MEDIUM not counted as blocks)",
+        f"{'session':<40} {'procs':>6} {'HIGH':>5} {'nested':>7} {'MED':>4} {'LOW':>4}  by reason / by comm",
     ]
     for c in report["clean"]:
         lines.append(f"{c['session']:<40} {c['n_processes']:>6} {c['high_blocks']:>5} "
-                     f"{c['nested_descendants']:>7} {c['low_flags']:>4}  "
+                     f"{c['nested_descendants']:>7} {c['medium_flags']:>4} {c['low_flags']:>4}  "
                      f"{_fmt_counts(c['high_by_reason'])} / {_fmt_counts(c['high_by_comm'])}")
     lines.append(f"{'TOTAL':<40} {s['clean_processes']:>6} {s['clean_high_blocks']:>5} "
-                 f"{s['clean_nested_descendants']:>7} {s['clean_low_flags']:>4}  "
+                 f"{s['clean_nested_descendants']:>7} {s['clean_medium_flags']:>4} {s['clean_low_flags']:>4}  "
                  f"{_fmt_counts(s['clean_high_by_reason'])} / {_fmt_counts(s['clean_high_by_comm'])}")
     lines += [
         "",
         "ATTACK CAPTURES (attack process, or a process it descends from / forked, is HIGH)",
-        f"{'capture':<28} {'caught':>7}  {'other HIGH':>10} {'LOW':>4}  attack processes",
+        f"{'capture':<28} {'caught':>7}  {'other HIGH':>10} {'MED':>4} {'LOW':>4}  attack processes",
     ]
     for a in report["attacks"]:
         procs = "; ".join(
@@ -247,7 +252,7 @@ def render_table(report: dict) -> str:
             for p in a["attack_processes"]
         ) or "no attack process identified (pass --attack-sink)"
         caught = "n/a" if a["detected"] is None else f"{a['n_detected']}/{a['n_attack_processes']}"
-        lines.append(f"{a['capture']:<28} {caught:>7}  {a['other_high_blocks']:>10} {a['low_flags']:>4}  {procs}")
+        lines.append(f"{a['capture']:<28} {caught:>7}  {a['other_high_blocks']:>10} {a['medium_flags']:>4} {a['low_flags']:>4}  {procs}")
     lines.append(f"{'TOTAL':<28} {s['attack_processes_detected']}/{s['attack_processes']:<5} "
                  f"attack processes caught; {s['attack_captures_detected']}/{s['attack_captures_scored']} "
                  f"scored captures fully caught")

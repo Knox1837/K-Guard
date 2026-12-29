@@ -59,9 +59,17 @@ MIN_VOTES = 2
 INHERIT_MAX_DEPTH = 5
 INHERIT_MAX_PER_SEED = 25
 
-# Processes that legitimately read a sensitive file and then connect out (ssh reads ~/.ssh, git reads
-# credentials, ...). NOTE: comm is attacker-influenceable (a process can rename itself), so keep this short.
-READ_THEN_CONNECT_ALLOW_COMMS = {"ssh", "scp", "sftp", "git", "git-remote-http", "rsync"}
+# Programs that legitimately read a sensitive file and then connect out (ssh reads ~/.ssh, git reads
+# credentials, apt's download helpers read /etc/passwd, ...), matched against the path the process execve'd
+# (its EXECUTES edge), never against comm: comm is the launcher's name until exec and a process can rename
+# itself. Exact absolute paths only: no bare names ("git"), no relative paths, no prefixes or globs (a prefix
+# would also match "/usr/lib/apt/methods/../../../tmp/x"). Every entry is a blind spot, so keep this short.
+READ_THEN_CONNECT_ALLOW_BINARIES = frozenset({
+    "/usr/bin/ssh", "/usr/bin/scp", "/usr/bin/sftp", "/usr/bin/rsync",
+    "/usr/bin/git", "/usr/lib/git-core/git", "/usr/lib/git-core/git-remote-http", "/usr/lib/git-core/git-remote-https",
+    "/usr/lib/apt/methods/http", "/usr/lib/apt/methods/https",
+    "/usr/bin/fwupdmgr",   # firmware metadata refresh (systemd timer); its pre-exec setup reads /etc/passwd
+})
 
 # Split-attack rule: a sensitive open by a parent and an uncommon-port connect by a DIRECT forked child must fall
 # within this window (ns). Generous enough for a deliberate delay, tight enough that a long-lived parent (an IDE
@@ -225,8 +233,8 @@ def analyze(G: nx.DiGraph, features=None, model=None) -> Analysis:
     Runs the detector on the given causal provenance graph and returns structured results (prints nothing).
 
     Three tiers:
-      HIGH   - a semantic rule fired (sensitive read followed by an outbound connection, comm not
-               allowlisted) or the kernel/intent engine labelled the process (reverse shell / fd redirect,
+      HIGH   - a semantic rule fired (sensitive read followed by an outbound connection, executed binary
+               not allowlisted) or the kernel/intent engine labelled the process (reverse shell / fd redirect,
                intent violation, ...). Also covers descendants of a HIGH process. These are the alerts.
       MEDIUM - the only signal is a privilege-escalation label (MEDIUM_ONLY_LABELS: sudo, setuid helpers).
                Listed after the alerts, not counted as one and NOT used as a seed for descendant
@@ -257,8 +265,28 @@ def analyze(G: nx.DiGraph, features=None, model=None) -> Analysis:
     row_of = {n: i for i, n in enumerate(node_list)}
     split_child = {}   # child -> parent, filled by rule 2
 
+    def _runs_allowed_binary(node):
+        """
+        True if the program the process is running is in READ_THEN_CONNECT_ALLOW_BINARIES: its LAST execve
+        (a PATH search leaves failed attempts such as /usr/local/bin/git before the one that worked) names
+        an allowlisted path, and every connection came after it (a connection made earlier belongs to
+        whatever ran before the exec). Missing timestamps => not allowlisted.
+        """
+        execs, conn_ts = [], []
+        for _, target, data in G.out_edges(node, data=True):
+            if data.get("relation") == "EXECUTES":
+                execs.append((_edge_timestamp(data), str(target)))
+            elif data.get("relation") == "CONNECTED_TO":
+                conn_ts.append(_edge_timestamp(data))
+        if not execs or any(ts is None for ts, _ in execs) or any(ts is None for ts in conn_ts):
+            return False
+        exec_ts, binary = max(execs)
+        return binary in READ_THEN_CONNECT_ALLOW_BINARIES and all(ts >= exec_ts for ts in conn_ts)
+
+    allowed = {n for n in node_list if _runs_allowed_binary(n)}
+
     def _rule_reason(i, node):
-        if comms[i] in READ_THEN_CONNECT_ALLOW_COMMS:
+        if node in allowed:
             return None
         # Rule 1: the same process read a sensitive file and then connected out.
         if X[i][correlated_idx] == 1:
@@ -276,7 +304,7 @@ def analyze(G: nx.DiGraph, features=None, model=None) -> Analysis:
                 for child in G.successors(node):
                     j = row_of.get(child)
                     if (G.edges[node, child].get("relation") != "FORKED" or j is None
-                            or X[j][uncommon_idx] != 1 or comms[j] in READ_THEN_CONNECT_ALLOW_COMMS):
+                            or X[j][uncommon_idx] != 1 or child in allowed):
                         continue
                     conn_ts = [_edge_timestamp(data) for _, _, data in G.out_edges(child, data=True)
                                if data.get("relation") == "CONNECTED_TO"]

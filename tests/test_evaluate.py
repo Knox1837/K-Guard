@@ -190,3 +190,48 @@ def test_privilege_escalation_only_label_is_medium(capsys):
     assert ("\nMEDIUM: PRIVILEGE ESCALATION ONLY (1): no other signal, not counted as alerts\n"
             "   - sudo comm='sudo' KERNEL VERDICT: PRIVILEGE_ESCALATION (last uid change 1000->0)\n") in out
     assert "Mean Time To Root Cause across 3 alert(s)" in out
+
+
+def _reader(G, name, binary=None, comm="git", exec_ts=1 * S):
+    """A process that (optionally) execs `binary`, reads a secret and then connects out."""
+    proc = _proc(G, name, comm=comm)
+    if binary is not None:
+        G.add_node(binary, type="file_binary")
+        G.add_edge(proc, binary, relation="EXECUTES", timestamp=exec_ts)
+    G.add_node(SECRET, type="file_data")
+    G.add_edge(proc, SECRET, relation="OPENS", fd=3, timestamp=2 * S)
+    _connect(G, proc, 443, 3 * S, ip="203.0.113.77")
+    return proc
+
+
+def test_rule1_allowlist_matches_the_executed_binary_not_comm(model):
+    G = nx.DiGraph()
+    _reader(G, "real-git", "/usr/bin/git")
+    _reader(G, "tmp-git", "/tmp/git")                        # comm is "git", the binary is not /usr/bin/git
+    _reader(G, "bare-git", "git")                            # relative paths are never allowlisted
+    _reader(G, "dotdot", "/usr/lib/apt/methods/../../../../tmp/x", comm="http")
+    _reader(G, "no-exec")                                    # renamed itself to "git", never exec'd anything
+    _reader(G, "exec-after", "/usr/bin/git", exec_ts=4 * S)  # connected first, exec'd git afterwards
+
+    # PATH search: the failed attempts come first, the last exec is what runs.
+    _reader(G, "path-search", "/usr/bin/git", exec_ts=1 * S)
+    G.add_edge("path-search", "/usr/local/bin/git", relation="EXECUTES", timestamp=S // 2)
+    _reader(G, "then-evil", "/usr/bin/git", exec_ts=S // 2)
+    G.add_edge("then-evil", "/tmp/evil", relation="EXECUTES", timestamp=1 * S)
+
+    high = {h.node: h.reason for h in detector.analyze(G, model=model).high}
+    assert high == {n: "rule1" for n in ("tmp-git", "bare-git", "dotdot", "no-exec", "exec-after", "then-evil")}
+
+
+def test_rule2_child_allowlist_matches_the_executed_binary(model):
+    G = nx.DiGraph()
+    G.add_node(SECRET, type="file_data")
+    for parent, child, binary in (("p-real", "c-real", "/usr/bin/ssh"), ("p-fake", "c-fake", "/tmp/ssh")):
+        _proc(G, parent)
+        G.add_edge(parent, SECRET, relation="OPENS", fd=3, timestamp=1 * S)
+        G.add_edge(parent, _proc(G, child, comm="ssh"), relation="FORKED", timestamp=2 * S)
+        G.add_edge(child, binary, relation="EXECUTES", timestamp=3 * S)
+        _connect(G, child, 2222, 4 * S, ip="203.0.113.77")
+
+    high = {h.node: h.reason for h in detector.analyze(G, model=model).high}
+    assert high == {"p-fake": "rule2", "c-fake": "rule2_child"}

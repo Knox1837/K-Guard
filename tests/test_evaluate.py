@@ -98,12 +98,14 @@ def test_attack_process_classification(tmp_path, model):
     assert result["high_blocks"] == 3 and result["other_high_blocks"] == 0
 
 
-def test_explicit_sink_replaces_the_loopback_default(tmp_path, model):
+def test_explicit_sink_adds_to_the_loopback_default(tmp_path, model):
     path = _write(tmp_path, "a.gexf", _attack_graph())
     result = evaluate.evaluate_attack(path, model, frozenset({"203.0.113.77:4444"}))
-    assert [a["node"] for a in result["attack_processes"]] == ["remote"]
-    assert result["detected"] is False
-    assert result["other_high_blocks"] == 3
+    by_node = {a["node"]: a for a in result["attack_processes"]}
+    assert set(by_node) == {"self", "via-ancestor", "via-descendant", "missed", "remote"}
+    assert by_node["remote"]["sinks"] == ["203.0.113.77:4444"] and by_node["remote"]["detected"] is False
+    assert (result["n_attack_processes"], result["n_detected"], result["detected"]) == (5, 3, False)
+    assert result["other_high_blocks"] == 0
 
 
 def test_capture_without_an_identifiable_attack_is_not_scored(tmp_path, model):
@@ -187,9 +189,50 @@ def test_privilege_escalation_only_label_is_medium(capsys):
     detector.run_detection(G)
     out = capsys.readouterr().out
     assert "[ANOMALY DETECTED] Process: sudo " not in out
-    assert ("\nMEDIUM: PRIVILEGE ESCALATION ONLY (1): no other signal, not counted as alerts\n"
+    assert ("\nMEDIUM (1): ELEVATED PRIVILEGES (no other signal) — worth a glance\n"
             "   - sudo comm='sudo' KERNEL VERDICT: PRIVILEGE_ESCALATION (last uid change 1000->0)\n") in out
     assert "Mean Time To Root Cause across 3 alert(s)" in out
+
+
+def test_privilege_escalation_with_a_network_lineage_is_high(model, capsys):
+    G = nx.DiGraph()
+
+    # Network-spawned shell: the connecting process forks sh, which forks sudo (script/privesc_after_network_shell.py).
+    net = _proc(G, "net")
+    _connect(G, net, 6000, 1 * S)
+    G.add_edge(net, _proc(G, "net-sh", comm="sh"), relation="FORKED", timestamp=2 * S)
+    G.add_edge("net-sh", _proc(G, "net-sudo", comm="sudo", security_label="PRIVILEGE_ESCALATION"),
+               relation="FORKED", timestamp=3 * S)
+    G.add_edge("net-sudo", _proc(G, "net-sudo-kid", comm="true"), relation="FORKED", timestamp=4 * S)
+
+    # The escalating process made the connection itself.
+    _connect(G, _proc(G, "own", security_label="PRIVILEGE_ESCALATION"), 6001, 1 * S)
+
+    # sudo typed into a terminal: nothing in its lineage connected out.
+    G.add_edge(_proc(G, "term", comm="zsh"), _proc(G, "term-sudo", comm="sudo", security_label="PRIVILEGE_ESCALATION"),
+               relation="FORKED", timestamp=1 * S)
+
+    # The only connection in the lineage was made by an allowlisted binary.
+    for name, binary in (("fw", "/usr/bin/fwupdmgr"), ("fake-fw", "/tmp/fwupdmgr")):
+        _proc(G, name, comm="fwupdmgr", security_label="PRIVILEGE_ESCALATION")
+        G.add_node(binary, type="file_binary")
+        G.add_edge(name, binary, relation="EXECUTES", timestamp=1 * S)
+        _connect(G, name, 443, 2 * S, ip="203.0.113.77")
+
+    analysis = detector.analyze(G, model=model)
+    high = {h.node: h for h in analysis.high}
+    assert {n: h.reason for n, h in high.items()} == {
+        "net-sudo": "privesc_network", "own": "privesc_network", "fake-fw": "privesc_network"}
+    assert high["net-sudo"].rule_text == "privilege escalation after its ancestor net made an outbound connection"
+    assert high["own"].rule_text == "privilege escalation after this process made an outbound connection"
+    assert [d.node for d in high["net-sudo"].descendants] == ["net-sudo-kid"]   # seeds inheritance
+    assert [m.node for m in analysis.medium] == ["term-sudo", "fw"]
+
+    capsys.readouterr()
+    detector.print_report(G, analysis)
+    out = capsys.readouterr().out
+    assert ("[ANOMALY DETECTED] Process: net-sudo  comm='sudo'\n"
+            "   -> TIER: HIGH (rule: privilege escalation after its ancestor net made an outbound connection)\n") in out
 
 
 def _reader(G, name, binary=None, comm="git", exec_ts=1 * S):
@@ -221,6 +264,28 @@ def test_rule1_allowlist_matches_the_executed_binary_not_comm(model):
 
     high = {h.node: h.reason for h in detector.analyze(G, model=model).high}
     assert high == {n: "rule1" for n in ("tmp-git", "bare-git", "dotdot", "no-exec", "exec-after", "then-evil")}
+
+
+def test_rule1_fires_when_the_connection_comes_first(model):
+    G = nx.DiGraph()
+    G.add_node(SECRET, type="file_data")
+    for name, connect_ts, open_ts in (("connect-first", 1 * S, 2 * S), ("read-first", 2 * S, 1 * S),
+                                      ("too-late", 1 * S, 60 * S), ("too-early", 60 * S, 1 * S)):
+        _proc(G, name)
+        _connect(G, name, 443, connect_ts, ip="203.0.113.77")
+        G.add_edge(name, SECRET, relation="OPENS", fd=3, timestamp=open_ts)
+
+    # An allowlisted binary stays exempt in either order.
+    _proc(G, "git-first", comm="git")
+    G.add_edge("git-first", "/usr/bin/git", relation="EXECUTES", timestamp=1 * S)
+    _connect(G, "git-first", 443, 2 * S, ip="203.0.113.77")
+    G.add_edge("git-first", SECRET, relation="OPENS", fd=3, timestamp=3 * S)
+
+    high = {h.node: (h.reason, h.rule_text) for h in detector.analyze(G, model=model).high}
+    assert high == {
+        "connect-first": ("rule1", "outbound connection followed by sensitive file read"),
+        "read-first": ("rule1", "sensitive file read followed by outbound connection"),
+    }
 
 
 def test_rule2_child_allowlist_matches_the_executed_binary(model):

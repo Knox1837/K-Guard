@@ -15,7 +15,8 @@ Ground truth for attack captures: a capture does not say which process was the a
 process is taken to be any process that connected to an "attack sink". By default that is a loopback
 address on a port outside ml.config.WELL_KNOWN_PORTS, which is where the simulators in script/ send
 (a local `nc -lvnp <port>` listener). Pass --attack-sink ip:port (repeatable) when a capture used
-something else. This is independent of the detector's own verdict, so a missed attack shows as missed.
+something else: it is added to the default, not a replacement, so the other captures in the run keep
+their labels. This is independent of the detector's own verdict, so a missed attack shows as missed.
 
 An attack process counts as caught when it is HIGH itself, or a process it descends from / a process
 it forked (directly or indirectly, FORKED edges only) is HIGH.
@@ -72,8 +73,8 @@ def evaluate_clean(path: Path, model) -> dict:
 
 
 def _is_attack_sink(G: nx.DiGraph, target, data: dict, sinks: frozenset) -> bool:
-    if sinks:
-        return str(target) in sinks
+    if str(target) in sinks:   # explicit sinks add to the default below, they don't replace it
+        return True
     node = G.nodes.get(target, {})
     try:
         port = int(data.get("dest_port") or node.get("port"))
@@ -195,8 +196,8 @@ def run_evaluation(baseline_dir: Path = BASELINE_DIR, attack_dir: Path = ATTACK_
             "model_sha256": _sha256(Path(model_path)),
             "model_trained_at": meta.get("trained_at"),
             "model_train_sessions": meta.get("train_sessions"),
-            "attack_sink_rule": sorted(sinks) if sinks else
-                                f"{LOOPBACK_IP} on a port outside ml.config.WELL_KNOWN_PORTS",
+            "attack_sink_rule": " or ".join([f"{LOOPBACK_IP} on a port outside ml.config.WELL_KNOWN_PORTS",
+                                             *sorted(sinks)]),
         },
         "summary": {
             "clean_sessions": len(clean),
@@ -268,8 +269,8 @@ def main() -> int:
     ap.add_argument("--model", type=Path, default=MODEL_PATH,
                     help="trained baseline_model.joblib (default: %(default)s)")
     ap.add_argument("--attack-sink", action="append", default=[], metavar="IP:PORT",
-                    help="destination the attack connected to (repeatable); default: loopback on an "
-                         "uncommon port")
+                    help="extra destination the attack connected to (repeatable), in addition to the "
+                         "default: loopback on an uncommon port")
     ap.add_argument("--out", type=Path, default=RESULTS_PATH, help="where to write the JSON (default: %(default)s)")
     ap.add_argument("--baseline-copy", type=Path, default=BASELINE_COPY_PATH,
                     help="reference copy, written only if it does not exist yet (default: %(default)s)")

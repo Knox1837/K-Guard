@@ -91,9 +91,11 @@ def _network_edge_stats(G: nx.DiGraph, node) -> dict:
     }
 
 
-def _sensitive_read_then_connect(G: nx.DiGraph, node) -> int:
+def _sensitive_read_then_connect(G: nx.DiGraph, node, any_order: bool = False) -> int:
     """
     returns 1 if node has an OPENS edge to a sensitive file followed by a CONNECTED_TO edge within the configured time window, else 0
+    any_order=True also accepts the connection coming first (same window). The feature column keeps the default
+    (the baseline model was trained on it); the detector's rule 1 uses any_order.
     """
     open_ts_list = []
     connect_ts_list = []
@@ -112,7 +114,8 @@ def _sensitive_read_then_connect(G: nx.DiGraph, node) -> int:
         for connect_ts in connect_ts_list:
             if open_ts is None or connect_ts is None:
                 return 1  # can't time-order them, but both happened
-            if 0 <= (connect_ts - open_ts) <= config.READ_THEN_CONNECT_WINDOW_NS:
+            delta = connect_ts - open_ts
+            if 0 <= (abs(delta) if any_order else delta) <= config.READ_THEN_CONNECT_WINDOW_NS:
                 return 1
 
     return 0

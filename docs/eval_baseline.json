@@ -1,7 +1,7 @@
 {
   "run": {
-    "generated_at": "2026-12-28T11:05:56.642620+00:00",
-    "git_commit": "02a0e798ccfd2bdbd5a55e195aeb6e3c85311602",
+    "generated_at": "2026-12-30T12:08:03.978813+00:00",
+    "git_commit": "b0c8475d96bfe9576e220a551799f9e0cf6f0bf9",
     "git_dirty": true,
     "model_path": "ml/models/baseline_model.joblib",
     "model_sha256": "59610eae151c903420554280fd519938382d7c0040650ef4877111d709095bc6",
@@ -14,42 +14,35 @@
   "summary": {
     "clean_sessions": 6,
     "clean_processes": 38811,
-    "clean_high_blocks": 43,
+    "clean_high_blocks": 3,
     "clean_high_by_reason": {
-      "kernel_label": 25,
-      "rule1": 18
+      "rule1": 3
     },
     "clean_high_by_comm": {
-      "sudo": 16,
-      "apt": 14,
-      "zsh": 6,
-      "bash": 3,
-      "(fwupdmgr)": 2,
-      "(pcscd)": 2
+      "bash": 3
     },
-    "clean_nested_descendants": 118,
+    "clean_nested_descendants": 0,
+    "clean_medium_flags": 26,
     "clean_low_flags": 4,
-    "attack_captures": 4,
-    "attack_captures_scored": 4,
-    "attack_captures_detected": 4,
-    "attack_processes": 6,
-    "attack_processes_detected": 6
+    "attack_captures": 9,
+    "attack_captures_scored": 9,
+    "attack_captures_detected": 9,
+    "attack_processes": 9,
+    "attack_processes_detected": 9
   },
   "clean": [
     {
       "session": "session_20261217_165703_idle.gexf",
       "n_processes": 6390,
-      "high_blocks": 1,
-      "high_by_reason": {
-        "rule1": 1
-      },
-      "high_by_comm": {
+      "high_blocks": 0,
+      "high_by_reason": {},
+      "high_by_comm": {},
+      "high_by_reason_and_comm": {},
+      "nested_descendants": 0,
+      "medium_flags": 1,
+      "medium_by_comm": {
         "(fwupdmgr)": 1
       },
-      "high_by_reason_and_comm": {
-        "rule1:(fwupdmgr)": 1
-      },
-      "nested_descendants": 1,
       "low_flags": 0,
       "low_by_comm": {},
       "model_votes": {
@@ -61,17 +54,15 @@
     {
       "session": "session_20261217_171639_dev.gexf",
       "n_processes": 7473,
-      "high_blocks": 1,
-      "high_by_reason": {
-        "kernel_label": 1
-      },
-      "high_by_comm": {
+      "high_blocks": 0,
+      "high_by_reason": {},
+      "high_by_comm": {},
+      "high_by_reason_and_comm": {},
+      "nested_descendants": 0,
+      "medium_flags": 1,
+      "medium_by_comm": {
         "(pcscd)": 1
       },
-      "high_by_reason_and_comm": {
-        "kernel_label:(pcscd)": 1
-      },
-      "nested_descendants": 2,
       "low_flags": 3,
       "low_by_comm": {
         "ThreadPoolSingl": 2,
@@ -86,17 +77,15 @@
     {
       "session": "session_20261217_190537_browsing.gexf",
       "n_processes": 5704,
-      "high_blocks": 1,
-      "high_by_reason": {
-        "kernel_label": 1
-      },
-      "high_by_comm": {
+      "high_blocks": 0,
+      "high_by_reason": {},
+      "high_by_comm": {},
+      "high_by_reason_and_comm": {},
+      "nested_descendants": 0,
+      "medium_flags": 1,
+      "medium_by_comm": {
         "(pcscd)": 1
       },
-      "high_by_reason_and_comm": {
-        "kernel_label:(pcscd)": 1
-      },
-      "nested_descendants": 2,
       "low_flags": 0,
       "low_by_comm": {},
       "model_votes": {
@@ -108,24 +97,17 @@
     {
       "session": "session_20261217_192941_update.gexf",
       "n_processes": 9999,
-      "high_blocks": 24,
-      "high_by_reason": {
-        "kernel_label": 12,
-        "rule1": 12
-      },
-      "high_by_comm": {
-        "apt": 12,
+      "high_blocks": 0,
+      "high_by_reason": {},
+      "high_by_comm": {},
+      "high_by_reason_and_comm": {},
+      "nested_descendants": 0,
+      "medium_flags": 12,
+      "medium_by_comm": {
         "sudo": 8,
         "zsh": 3,
         "(fwupdmgr)": 1
       },
-      "high_by_reason_and_comm": {
-        "rule1:apt": 12,
-        "kernel_label:sudo": 8,
-        "kernel_label:zsh": 3,
-        "kernel_label:(fwupdmgr)": 1
-      },
-      "nested_descendants": 57,
       "low_flags": 1,
       "low_by_comm": {
         "wrapper-2.0": 1
@@ -139,22 +121,16 @@
     {
       "session": "session_20261217_204229_normal.gexf",
       "n_processes": 5529,
-      "high_blocks": 13,
-      "high_by_reason": {
-        "kernel_label": 11,
-        "rule1": 2
-      },
-      "high_by_comm": {
+      "high_blocks": 0,
+      "high_by_reason": {},
+      "high_by_comm": {},
+      "high_by_reason_and_comm": {},
+      "nested_descendants": 0,
+      "medium_flags": 11,
+      "medium_by_comm": {
         "sudo": 8,
-        "zsh": 3,
-        "apt": 2
+        "zsh": 3
       },
-      "high_by_reason_and_comm": {
-        "kernel_label:sudo": 8,
-        "kernel_label:zsh": 3,
-        "rule1:apt": 2
-      },
-      "nested_descendants": 56,
       "low_flags": 0,
       "low_by_comm": {},
       "model_votes": {
@@ -177,6 +153,8 @@
         "rule1:bash": 3
       },
       "nested_descendants": 0,
+      "medium_flags": 0,
+      "medium_by_comm": {},
       "low_flags": 0,
       "low_by_comm": {},
       "model_votes": {
@@ -188,36 +166,20 @@
   ],
   "attacks": [
     {
-      "capture": "attack.gexf",
+      "capture": "adaptive_connect_first.gexf",
       "attack_processes": [
         {
-          "node": "(8168, 418206927266)",
-          "comm": "zsh",
-          "sinks": [
-            "127.0.0.1:1111"
-          ],
-          "detected": true,
-          "via": "self",
-          "high_node": "(8168, 418206927266)",
-          "high_reason": "rule1",
-          "nested_under": null,
-          "ml_votes": {
-            "IF": false,
-            "LOF": false,
-            "DBSCAN": true
-          }
-        },
-        {
-          "node": "(8260, 429101809579)",
+          "node": "(29859, 1634082636701)",
           "comm": "zsh",
           "sinks": [
             "127.0.0.1:9999"
           ],
           "detected": true,
           "via": "self",
-          "high_node": "(8260, 429101809579)",
-          "high_reason": "kernel_label",
+          "high_node": "(29859, 1634082636701)",
+          "high_reason": "rule1",
           "nested_under": null,
+          "medium": false,
           "ml_votes": {
             "IF": false,
             "LOF": false,
@@ -225,63 +187,47 @@
           }
         }
       ],
-      "n_attack_processes": 2,
-      "n_detected": 2,
+      "n_attack_processes": 1,
+      "n_detected": 1,
       "detected": true,
       "other_high_blocks": 0,
-      "n_processes": 230,
-      "high_blocks": 2,
+      "n_processes": 109,
+      "high_blocks": 1,
       "high_by_reason": {
-        "kernel_label": 1,
         "rule1": 1
       },
       "high_by_comm": {
-        "zsh": 2
+        "zsh": 1
       },
       "high_by_reason_and_comm": {
-        "kernel_label:zsh": 1,
         "rule1:zsh": 1
       },
-      "nested_descendants": 3,
+      "nested_descendants": 0,
+      "medium_flags": 0,
+      "medium_by_comm": {},
       "low_flags": 0,
       "low_by_comm": {},
       "model_votes": {
         "IF": 0,
         "LOF": 0,
-        "DBSCAN": 1
+        "DBSCAN": 0
       }
     },
     {
-      "capture": "attack_ex_rev.gexf",
+      "capture": "adaptive_delay8.gexf",
       "attack_processes": [
         {
-          "node": "(8168, 418206927266)",
-          "comm": "zsh",
-          "sinks": [
-            "127.0.0.1:1111"
-          ],
-          "detected": true,
-          "via": "self",
-          "high_node": "(8168, 418206927266)",
-          "high_reason": "rule1",
-          "nested_under": null,
-          "ml_votes": {
-            "IF": false,
-            "LOF": false,
-            "DBSCAN": true
-          }
-        },
-        {
-          "node": "(8260, 429101809579)",
+          "node": "(26473, 1280185506480)",
           "comm": "zsh",
           "sinks": [
             "127.0.0.1:9999"
           ],
           "detected": true,
           "via": "self",
-          "high_node": "(8260, 429101809579)",
-          "high_reason": "kernel_label",
+          "high_node": "(26473, 1280185506480)",
+          "high_reason": "rule1",
           "nested_under": null,
+          "medium": false,
           "ml_votes": {
             "IF": false,
             "LOF": false,
@@ -289,30 +235,126 @@
           }
         }
       ],
-      "n_attack_processes": 2,
-      "n_detected": 2,
+      "n_attack_processes": 1,
+      "n_detected": 1,
       "detected": true,
       "other_high_blocks": 0,
-      "n_processes": 230,
-      "high_blocks": 2,
+      "n_processes": 163,
+      "high_blocks": 1,
       "high_by_reason": {
-        "kernel_label": 1,
         "rule1": 1
       },
       "high_by_comm": {
-        "zsh": 2
+        "zsh": 1
       },
       "high_by_reason_and_comm": {
-        "kernel_label:zsh": 1,
         "rule1:zsh": 1
       },
-      "nested_descendants": 3,
+      "nested_descendants": 0,
+      "medium_flags": 0,
+      "medium_by_comm": {},
       "low_flags": 0,
       "low_by_comm": {},
       "model_votes": {
         "IF": 0,
         "LOF": 0,
-        "DBSCAN": 1
+        "DBSCAN": 0
+      }
+    },
+    {
+      "capture": "adaptive_split_grandchild.gexf",
+      "attack_processes": [
+        {
+          "node": "(29013, 1550169771291)",
+          "comm": "python3",
+          "sinks": [
+            "127.0.0.1:9999"
+          ],
+          "detected": true,
+          "via": "self",
+          "high_node": "(29013, 1550169771291)",
+          "high_reason": "rule1",
+          "nested_under": null,
+          "medium": false,
+          "ml_votes": {
+            "IF": false,
+            "LOF": false,
+            "DBSCAN": false
+          }
+        }
+      ],
+      "n_attack_processes": 1,
+      "n_detected": 1,
+      "detected": true,
+      "other_high_blocks": 0,
+      "n_processes": 112,
+      "high_blocks": 1,
+      "high_by_reason": {
+        "rule1": 1
+      },
+      "high_by_comm": {
+        "python3": 1
+      },
+      "high_by_reason_and_comm": {
+        "rule1:python3": 1
+      },
+      "nested_descendants": 0,
+      "medium_flags": 0,
+      "medium_by_comm": {},
+      "low_flags": 0,
+      "low_by_comm": {},
+      "model_votes": {
+        "IF": 0,
+        "LOF": 0,
+        "DBSCAN": 0
+      }
+    },
+    {
+      "capture": "adaptive_stage.gexf",
+      "attack_processes": [
+        {
+          "node": "(27953, 1436502851278)",
+          "comm": "zsh",
+          "sinks": [
+            "127.0.0.1:9999"
+          ],
+          "detected": true,
+          "via": "self",
+          "high_node": "(27953, 1436502851278)",
+          "high_reason": "rule1",
+          "nested_under": null,
+          "medium": false,
+          "ml_votes": {
+            "IF": false,
+            "LOF": false,
+            "DBSCAN": false
+          }
+        }
+      ],
+      "n_attack_processes": 1,
+      "n_detected": 1,
+      "detected": true,
+      "other_high_blocks": 0,
+      "n_processes": 109,
+      "high_blocks": 1,
+      "high_by_reason": {
+        "rule1": 1
+      },
+      "high_by_comm": {
+        "zsh": 1
+      },
+      "high_by_reason_and_comm": {
+        "rule1:zsh": 1
+      },
+      "nested_descendants": 0,
+      "medium_flags": 0,
+      "medium_by_comm": {},
+      "low_flags": 0,
+      "low_by_comm": {},
+      "model_votes": {
+        "IF": 0,
+        "LOF": 0,
+        "DBSCAN": 0
       }
     },
     {
@@ -329,6 +371,7 @@
           "high_node": "(50890, 4179626576742)",
           "high_reason": "rule1",
           "nested_under": null,
+          "medium": false,
           "ml_votes": {
             "IF": false,
             "LOF": false,
@@ -352,6 +395,8 @@
         "rule1:zsh": 1
       },
       "nested_descendants": 0,
+      "medium_flags": 0,
+      "medium_by_comm": {},
       "low_flags": 0,
       "low_by_comm": {},
       "model_votes": {
@@ -361,7 +406,103 @@
       }
     },
     {
-      "capture": "revsh.gexf",
+      "capture": "exfil_uncommon_port.gexf",
+      "attack_processes": [
+        {
+          "node": "(23327, 971381166677)",
+          "comm": "zsh",
+          "sinks": [
+            "127.0.0.1:4444"
+          ],
+          "detected": true,
+          "via": "self",
+          "high_node": "(23327, 971381166677)",
+          "high_reason": "rule1",
+          "nested_under": null,
+          "medium": false,
+          "ml_votes": {
+            "IF": false,
+            "LOF": false,
+            "DBSCAN": false
+          }
+        }
+      ],
+      "n_attack_processes": 1,
+      "n_detected": 1,
+      "detected": true,
+      "other_high_blocks": 0,
+      "n_processes": 179,
+      "high_blocks": 1,
+      "high_by_reason": {
+        "rule1": 1
+      },
+      "high_by_comm": {
+        "zsh": 1
+      },
+      "high_by_reason_and_comm": {
+        "rule1:zsh": 1
+      },
+      "nested_descendants": 0,
+      "medium_flags": 0,
+      "medium_by_comm": {},
+      "low_flags": 0,
+      "low_by_comm": {},
+      "model_votes": {
+        "IF": 0,
+        "LOF": 0,
+        "DBSCAN": 0
+      }
+    },
+    {
+      "capture": "privesc_after_shell.gexf",
+      "attack_processes": [
+        {
+          "node": "(34309, 2018475778476)",
+          "comm": "zsh",
+          "sinks": [
+            "127.0.0.1:6000"
+          ],
+          "detected": true,
+          "via": "descendant",
+          "high_node": "(34311, 2018595742516)",
+          "high_reason": "privesc_network",
+          "nested_under": null,
+          "medium": false,
+          "ml_votes": {
+            "IF": false,
+            "LOF": false,
+            "DBSCAN": false
+          }
+        }
+      ],
+      "n_attack_processes": 1,
+      "n_detected": 1,
+      "detected": true,
+      "other_high_blocks": 0,
+      "n_processes": 102,
+      "high_blocks": 1,
+      "high_by_reason": {
+        "privesc_network": 1
+      },
+      "high_by_comm": {
+        "sh": 1
+      },
+      "high_by_reason_and_comm": {
+        "privesc_network:sh": 1
+      },
+      "nested_descendants": 0,
+      "medium_flags": 0,
+      "medium_by_comm": {},
+      "low_flags": 0,
+      "low_by_comm": {},
+      "model_votes": {
+        "IF": 0,
+        "LOF": 0,
+        "DBSCAN": 0
+      }
+    },
+    {
+      "capture": "revsh_dup2.gexf",
       "attack_processes": [
         {
           "node": "(53371, 4397566005815)",
@@ -374,6 +515,7 @@
           "high_node": "(53371, 4397566005815)",
           "high_reason": "kernel_label",
           "nested_under": null,
+          "medium": false,
           "ml_votes": {
             "IF": false,
             "LOF": false,
@@ -397,6 +539,56 @@
         "kernel_label:zsh": 1
       },
       "nested_descendants": 4,
+      "medium_flags": 0,
+      "medium_by_comm": {},
+      "low_flags": 0,
+      "low_by_comm": {},
+      "model_votes": {
+        "IF": 0,
+        "LOF": 0,
+        "DBSCAN": 0
+      }
+    },
+    {
+      "capture": "revshell_devtcp.gexf",
+      "attack_processes": [
+        {
+          "node": "(33064, 1912939063938)",
+          "comm": "bash",
+          "sinks": [
+            "127.0.0.1:9998"
+          ],
+          "detected": true,
+          "via": "self",
+          "high_node": "(33064, 1912939063938)",
+          "high_reason": "rule1",
+          "nested_under": null,
+          "medium": false,
+          "ml_votes": {
+            "IF": false,
+            "LOF": false,
+            "DBSCAN": false
+          }
+        }
+      ],
+      "n_attack_processes": 1,
+      "n_detected": 1,
+      "detected": true,
+      "other_high_blocks": 0,
+      "n_processes": 150,
+      "high_blocks": 1,
+      "high_by_reason": {
+        "rule1": 1
+      },
+      "high_by_comm": {
+        "bash": 1
+      },
+      "high_by_reason_and_comm": {
+        "rule1:bash": 1
+      },
+      "nested_descendants": 6,
+      "medium_flags": 0,
+      "medium_by_comm": {},
       "low_flags": 0,
       "low_by_comm": {},
       "model_votes": {

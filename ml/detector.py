@@ -13,7 +13,7 @@ import numpy as np
 import joblib
 
 from . import config
-from .features import extract_features, _edge_timestamp
+from .features import extract_features, _edge_timestamp, _sensitive_read_then_connect
 
 sys.path.insert(
     0,
@@ -81,7 +81,8 @@ LOW_CONF_PRINT_CAP = 20
 
 # security_label values that only say "this process gained root" (graphengine.py sets PRIVILEGE_ESCALATION on any
 # uid != 0 -> 0 credential change, which every sudo / setuid helper does). On their own they are MEDIUM: shown in
-# the report, not counted as alerts and not used as seeds for descendant inheritance. Every other label
+# the report, not counted as alerts and not used as seeds for descendant inheritance (with an outbound connection
+# in the process's lineage they are HIGH, see _network_origin() in analyze()). Every other label
 # (CRITICAL_REVERSE_SHELL_FD_REDIRECT, INTENT_VIOLATION, ROOTKIT_HIDDEN, ...) stays HIGH.
 MEDIUM_ONLY_LABELS = {"PRIVILEGE_ESCALATION"}
 MEDIUM_PRINT_CAP = 20
@@ -149,8 +150,9 @@ class HighProcess:
     node: Any
     row: int
     comm: str
-    # Why it is HIGH, in the precedence the report uses: "rule1" (same process read a sensitive file then
-    # connected out), "rule2" (split attack: this is the parent that opened the file), "kernel_label"
+    # Why it is HIGH, in the precedence the report uses: "rule1" (same process read a sensitive file and
+    # connected out, either order), "rule2" (split attack: this is the parent that opened the file), "privesc_network"
+    # (privilege escalation by a process that connected out, or that descends from one), "kernel_label"
     # (kernel/intent engine labelled it), "rule2_child" (the forked child that made rule 2's connection).
     reason: str
     rule_text: Optional[str]
@@ -238,7 +240,8 @@ def analyze(G: nx.DiGraph, features=None, model=None) -> Analysis:
                intent violation, ...). Also covers descendants of a HIGH process. These are the alerts.
       MEDIUM - the only signal is a privilege-escalation label (MEDIUM_ONLY_LABELS: sudo, setuid helpers).
                Listed after the alerts, not counted as one and NOT used as a seed for descendant
-               inheritance. With another signal on the same process (a rule, or the ML ensemble) it is HIGH.
+               inheritance. With another signal it is HIGH: a rule or the ML ensemble on the same process,
+               or an outbound connection by the process or one it descends from (not allowlisted).
       LOW    - flagged only by the ML ensemble, with no semantic signal. Listed briefly at the end and
                NOT used as a seed for descendant inheritance (one noisy ML flag used to become ~11 alerts).
 
@@ -288,9 +291,12 @@ def analyze(G: nx.DiGraph, features=None, model=None) -> Analysis:
     def _rule_reason(i, node):
         if node in allowed:
             return None
-        # Rule 1: the same process read a sensitive file and then connected out.
+        # Rule 1: the same process read a sensitive file and connected out within the correlation window, in
+        # either order (connecting first and reading afterwards used to evade it).
         if X[i][correlated_idx] == 1:
             return "rule1", "sensitive file read followed by outbound connection"
+        if X[i][sensitive_idx] == 1 and _sensitive_read_then_connect(G, node, any_order=True):
+            return "rule1", "outbound connection followed by sensitive file read"
         # Rule 2 (split attack): the process opened a STRONG sensitive file and, shortly after, a DIRECT forked child
         # connected to an uncommon port, so neither process shows both halves on its own. Timestamps are
         # required (missing => no match), and only direct children count: matching any descendant flagged
@@ -321,12 +327,40 @@ def analyze(G: nx.DiGraph, features=None, model=None) -> Analysis:
     rule_reason = {n: _rule_reason(i, n) for i, n in enumerate(node_list)}
     split_parents = {p for p in split_child.values()}
 
+    def _network_origin(node):
+        """
+        The process whose outbound connection makes a privilege escalation by `node` suspicious: `node` itself
+        or the nearest process it descends from (FORKED edges only) that has a CONNECTED_TO edge, else None.
+        A shell spawned by a network-connected process and then gaining root is the classic remote-shell
+        privesc; `sudo` typed into a terminal has no connecting ancestor (terminal, session manager) and
+        stays MEDIUM. Connections made by an allowlisted binary don't count: fwupdmgr (systemd timer) drops
+        root -> fwupd-refresh and then downloads metadata.
+        """
+        seen = set()
+        while node is not None and node not in seen:
+            seen.add(node)
+            if node not in allowed and any(data.get("relation") == "CONNECTED_TO"
+                                           for _, _, data in G.out_edges(node, data=True)):
+                return node
+            node = next((parent for parent, _, data in G.in_edges(node, data=True)
+                         if data.get("relation") == "FORKED"), None)
+        return None
+
+    # privilege-escalation-only process -> the process in its lineage (possibly itself) that connected out
+    privesc_origin = {}
+    for n in node_list:
+        if G.nodes[n].get("security_label") in MEDIUM_ONLY_LABELS:
+            origin = _network_origin(n)
+            if origin is not None:
+                privesc_origin[n] = origin
+
     def _label_is_high(i, node):
         label = G.nodes[node].get("security_label")
         if not label:
             return False
-        # A privilege-escalation-only label needs another signal on the same process to be HIGH.
-        return label not in MEDIUM_ONLY_LABELS or predictions[i] == -1
+        # A privilege-escalation-only label needs another signal to be HIGH: the ML ensemble on the same
+        # process, or an outbound connection in its lineage.
+        return label not in MEDIUM_ONLY_LABELS or predictions[i] == -1 or node in privesc_origin
 
     high = ({n for i, n in enumerate(node_list) if rule_reason[n] or _label_is_high(i, n)}
             | set(split_child))
@@ -396,6 +430,10 @@ def analyze(G: nx.DiGraph, features=None, model=None) -> Analysis:
             reason, rule_text = rule_reason[node]
         elif node in split_child and sec_label in MEDIUM_ONLY_LABELS and not ml_flagged:
             reason, rule_text = "rule2_child", None
+        elif node in privesc_origin:
+            origin = privesc_origin[node]
+            who = "this process" if origin == node else f"its ancestor {origin}"
+            reason, rule_text = "privesc_network", f"privilege escalation after {who} made an outbound connection"
         elif sec_label:
             reason, rule_text = "kernel_label", None
         else:
@@ -497,7 +535,7 @@ def print_report(G: nx.DiGraph, analysis: Analysis) -> None:
 
     medium = analysis.medium
     if medium:
-        print(f"\nMEDIUM: PRIVILEGE ESCALATION ONLY ({len(medium)}): no other signal, not counted as alerts")
+        print(f"\nMEDIUM ({len(medium)}): ELEVATED PRIVILEGES (no other signal) — worth a glance")
         for m in medium[:MEDIUM_PRINT_CAP]:
             uid = f" (last uid change {m.uid_change})" if m.uid_change else ""
             print(f"   - {m.node} comm={m.comm!r} KERNEL VERDICT: {m.security_label}{uid}")

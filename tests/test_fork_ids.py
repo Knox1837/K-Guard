@@ -83,3 +83,18 @@ def test_old_monitor_without_child_start_falls_back_but_still_runs(tmp_path):
     procs = {n for n, d in G.nodes(data=True) if d.get("type") == "process"}
     assert "(200, 1000)" in procs        # ghost keyed by the PARENT's start time
     assert "(200, 5000)" in procs        # the real node created by the child's own EXEC
+
+
+def test_opens_edge_carries_read_write_flags(tmp_path):
+    def op(target, ts, **mode):
+        return {"type_id": 4, "event": "OPEN", "pid": 200, "ppid": 1, "uid": 1000, "gid": 1000, "comm": "scp",
+                "target": target, "assigned_fd": 3, "intent": None, "timestamp_ns": ts, "start_time_ns": 5000, **mode}
+
+    G = _run_engine(tmp_path, [
+        op("/a/.env", 1, read=False, write=True),
+        op("/b/.env", 2, read=True, write=False),
+        op("/b/.env", 3, read=False, write=True),      # same edge: the earlier read must survive
+        op("/c/.env", 4),                              # older monitor: no flags
+    ])
+    edges = {t: (d.get("read"), d.get("write")) for _, t, d in G.edges(data=True)}
+    assert edges == {"/a/.env": (False, True), "/b/.env": (True, True), "/c/.env": (None, None)}

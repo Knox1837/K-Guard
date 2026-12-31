@@ -235,21 +235,24 @@ def test_privilege_escalation_with_a_network_lineage_is_high(model, capsys):
             "   -> TIER: HIGH (rule: privilege escalation after its ancestor net made an outbound connection)\n") in out
 
 
-def _reader(G, name, binary=None, comm="git", exec_ts=1 * S):
-    """A process that (optionally) execs `binary`, reads a secret and then connects out."""
+def _reader(G, name, binary=None, comm="git", exec_ts=1 * S, **mode):
+    """A process that (optionally) execs `binary`, opens a secret (`mode`: read=, write=) and then connects out."""
     proc = _proc(G, name, comm=comm)
     if binary is not None:
         G.add_node(binary, type="file_binary")
         G.add_edge(proc, binary, relation="EXECUTES", timestamp=exec_ts)
     G.add_node(SECRET, type="file_data")
-    G.add_edge(proc, SECRET, relation="OPENS", fd=3, timestamp=2 * S)
+    G.add_edge(proc, SECRET, relation="OPENS", fd=3, timestamp=2 * S, **mode)
     _connect(G, proc, 443, 3 * S, ip="203.0.113.77")
     return proc
 
 
 def test_rule1_allowlist_matches_the_executed_binary_not_comm(model):
     G = nx.DiGraph()
-    _reader(G, "real-git", "/usr/bin/git")
+    # The real binary is exempt unless it can have sent the secret: a write-only open is a download.
+    _reader(G, "real-git", "/usr/bin/git", read=False, write=True)
+    _reader(G, "git-upload", "/usr/bin/git", read=True, write=False)
+    _reader(G, "apt", "/usr/lib/apt/methods/https", comm="https", read=True, write=False)   # not a transfer tool
     _reader(G, "tmp-git", "/tmp/git")                        # comm is "git", the binary is not /usr/bin/git
     _reader(G, "bare-git", "git")                            # relative paths are never allowlisted
     _reader(G, "dotdot", "/usr/lib/apt/methods/../../../../tmp/x", comm="http")
@@ -257,13 +260,14 @@ def test_rule1_allowlist_matches_the_executed_binary_not_comm(model):
     _reader(G, "exec-after", "/usr/bin/git", exec_ts=4 * S)  # connected first, exec'd git afterwards
 
     # PATH search: the failed attempts come first, the last exec is what runs.
-    _reader(G, "path-search", "/usr/bin/git", exec_ts=1 * S)
+    _reader(G, "path-search", "/usr/bin/git", exec_ts=1 * S, read=False, write=True)
     G.add_edge("path-search", "/usr/local/bin/git", relation="EXECUTES", timestamp=S // 2)
     _reader(G, "then-evil", "/usr/bin/git", exec_ts=S // 2)
     G.add_edge("then-evil", "/tmp/evil", relation="EXECUTES", timestamp=1 * S)
 
     high = {h.node: h.reason for h in detector.analyze(G, model=model).high}
-    assert high == {n: "rule1" for n in ("tmp-git", "bare-git", "dotdot", "no-exec", "exec-after", "then-evil")}
+    assert high == {n: "rule1" for n in ("git-upload", "tmp-git", "bare-git", "dotdot", "no-exec", "exec-after",
+                                         "then-evil")}
 
 
 def test_rule1_fires_when_the_connection_comes_first(model):
@@ -275,17 +279,71 @@ def test_rule1_fires_when_the_connection_comes_first(model):
         _connect(G, name, 443, connect_ts, ip="203.0.113.77")
         G.add_edge(name, SECRET, relation="OPENS", fd=3, timestamp=open_ts)
 
-    # An allowlisted binary stays exempt in either order.
-    _proc(G, "git-first", comm="git")
-    G.add_edge("git-first", "/usr/bin/git", relation="EXECUTES", timestamp=1 * S)
-    _connect(G, "git-first", 443, 2 * S, ip="203.0.113.77")
-    G.add_edge("git-first", SECRET, relation="OPENS", fd=3, timestamp=3 * S)
+    # For an allowlisted transfer tool the direction decides, not the order.
+    for name, read in (("git-download", False), ("git-upload", True)):
+        _proc(G, name, comm="git")
+        G.add_edge(name, "/usr/bin/git", relation="EXECUTES", timestamp=1 * S)
+        _connect(G, name, 443, 2 * S, ip="203.0.113.77")
+        G.add_edge(name, SECRET, relation="OPENS", fd=3, timestamp=3 * S, read=read, write=not read)
 
     high = {h.node: (h.reason, h.rule_text) for h in detector.analyze(G, model=model).high}
     assert high == {
         "connect-first": ("rule1", "outbound connection followed by sensitive file read"),
         "read-first": ("rule1", "sensitive file read followed by outbound connection"),
+        "git-upload": ("rule1", f"allowlisted transfer tool sent sensitive file {SECRET}"),
     }
+
+
+R, W, RW = dict(read=True, write=False), dict(read=False, write=True), dict(read=True, write=True)
+KEY = "/home/u/.ssh/id_ed25519"
+
+
+def _ssh(G, name, exec_ts):
+    """An ssh client as traced: reads its config and identity, connects, then rereads the identity."""
+    _proc(G, name, comm="ssh")
+    G.add_edge(name, "/usr/bin/ssh", relation="EXECUTES", timestamp=exec_ts)
+    for path in ("/home/u/.ssh/config", KEY, KEY + ".pub", "/home/u/.ssh/known_hosts"):
+        G.add_edge(name, path, relation="OPENS", fd=3, timestamp=exec_ts + S // 100, **R)
+    _connect(G, name, 22, exec_ts + S // 50, ip="203.0.113.77")
+
+
+@pytest.mark.parametrize("tool, path, mode, receiver_writes, sent", [
+    ("scp", "/home/u/.ssh/id_rsa", R, None, True),            # upload
+    ("scp", "/home/u/app/.env", {}, None, True),              # capture without the attributes: counts as a read
+    ("scp", "/home/u/app/.env", W, None, False),              # download
+    ("scp", "/home/u/.ssh/id_rsa.pub", R, None, False),       # not secret
+    ("scp", "/etc/passwd", R, None, False),                   # weak pattern
+    ("sftp", "/home/u/app/.env", R, None, True),
+    ("sftp", "/home/u/app/.env", W, None, False),
+    ("rsync", ".env", R, None, True),
+    ("rsync", ".env", R, ".env.36fnnw", False),               # download: old copy read for the delta
+    ("rsync", ".env", R, ".env", False),                      # same, --inplace
+    ("rsync", ".env", R, "other/.env.production", True),      # an unrelated write proves nothing
+])
+def test_transfer_tool_is_high_only_for_uploads(model, tool, path, mode, receiver_writes, sent):
+    G = nx.DiGraph()
+    _proc(G, "tool", comm=tool)
+    G.add_edge("tool", f"/usr/bin/{tool}", relation="EXECUTES", timestamp=1 * S)
+    _ssh(G, "ssh", 2 * S)
+    G.add_edge("tool", "ssh", relation="FORKED", timestamp=2 * S)
+    G.add_edge("tool", path, relation="OPENS", fd=3, timestamp=3 * S, **mode)   # after ssh connected
+    if receiver_writes:
+        G.add_edge("tool", _proc(G, "receiver", comm=tool), relation="FORKED", timestamp=3 * S)
+        G.add_edge("receiver", receiver_writes, relation="OPENS", fd=3, timestamp=4 * S, **RW)
+
+    high = {h.node: h.rule_text for h in detector.analyze(G, model=model).high}
+    assert high == ({"tool": f"allowlisted transfer tool sent sensitive file {path}"} if sent else {})
+
+
+def test_ssh_is_high_only_when_a_secret_is_redirected_into_it(model):
+    G = nx.DiGraph()
+    # The shell opens the redirect in the process that then execs ssh.
+    for name, before_exec, mode in (("login", None, {}), ("stdin", S // 100, R), ("stdin-rdwr", S // 100, RW),
+                                    ("stdout", S // 100, W), ("long-before", 6 * S, R)):
+        _ssh(G, name, 10 * S)
+        if before_exec:
+            G.add_edge(name, "/home/u/.ssh/id_rsa", relation="OPENS", fd=0, timestamp=10 * S - before_exec, **mode)
+    assert {h.node for h in detector.analyze(G, model=model).high} == {"stdin", "stdin-rdwr"}
 
 
 def test_rule2_child_allowlist_matches_the_executed_binary(model):

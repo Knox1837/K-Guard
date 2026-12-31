@@ -185,7 +185,11 @@ try:
                         G.add_node(process_node_id, type="process", comm=comm, pid=pid)
 
                     G.add_node(target, type="file_data")
-                    G.add_edge(process_node_id, target, relation="OPENS", fd=fd, timestamp=ts)
+                    # One edge per (process, file): keep read/write once seen, so a later open can't hide an earlier one.
+                    # Absent when the monitor didn't send them.
+                    prev = G.get_edge_data(process_node_id, target, default={})
+                    mode = {k: bool(event[k] or prev.get(k)) for k in ("read", "write") if k in event}
+                    G.add_edge(process_node_id, target, relation="OPENS", fd=fd, timestamp=ts, **mode)
                     touch(process_node_id, ts)
                     touch(target, ts)
 

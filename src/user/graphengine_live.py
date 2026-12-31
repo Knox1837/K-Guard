@@ -246,11 +246,15 @@ def process_event(event):
                 G.add_node(target, type="file_data")
                 nodes_to_add.append(make_node_data(target, G.nodes[target]))
             
-            G.add_edge(process_node_id, target, relation="OPENS", fd=fd, timestamp=ts)
+            # One edge per (process, file): keep read/write once seen, so a later open can't hide an earlier one.
+            # Absent when the monitor didn't send them.
+            prev = G.get_edge_data(process_node_id, target, default={})
+            mode = {k: bool(event[k] or prev.get(k)) for k in ("read", "write") if k in event}
+            G.add_edge(process_node_id, target, relation="OPENS", fd=fd, timestamp=ts, **mode)
             edges_to_add.append({
                 'source': str(process_node_id),
                 'target': str(target),
-                'data': {'relation': 'OPENS', 'fd': fd, 'timestamp': ts}
+                'data': {'relation': 'OPENS', 'fd': fd, 'timestamp': ts, **mode}
             })
             touch(process_node_id, ts)
             touch(target, ts)

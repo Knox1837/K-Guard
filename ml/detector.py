@@ -2,6 +2,7 @@
 Loads the saved CPG, extracts features via ml/features.py, fits an IsolationForest, and prints a threat report with root cause attribution.
 """
 
+import re
 import sys
 import os
 from dataclasses import dataclass, field
@@ -70,6 +71,15 @@ READ_THEN_CONNECT_ALLOW_BINARIES = frozenset({
     "/usr/lib/apt/methods/http", "/usr/lib/apt/methods/https",
     "/usr/bin/fwupdmgr",   # firmware metadata refresh (systemd timer); its pre-exec setup reads /etc/passwd
 })
+
+# The allowlisted programs that can send a file of the user's choosing. For these the exemption covers their own
+# config and keys, not a STRONG sensitive file they upload (see _uploaded_secret() in analyze()).
+TRANSFER_BINARIES = frozenset({
+    "/usr/bin/ssh", "/usr/bin/scp", "/usr/bin/sftp", "/usr/bin/rsync",
+    "/usr/bin/git", "/usr/lib/git-core/git", "/usr/lib/git-core/git-remote-http", "/usr/lib/git-core/git-remote-https",
+})
+# These never connect themselves: the ssh child they fork does.
+SSH_CHILD_BINARIES = frozenset({"/usr/bin/scp", "/usr/bin/sftp", "/usr/bin/rsync"})
 
 # Split-attack rule: a sensitive open by a parent and an uncommon-port connect by a DIRECT forked child must fall
 # within this window (ns). Generous enough for a deliberate delay, tight enough that a long-lived parent (an IDE
@@ -236,8 +246,8 @@ def analyze(G: nx.DiGraph, features=None, model=None) -> Analysis:
 
     Three tiers:
       HIGH   - a semantic rule fired (sensitive read followed by an outbound connection, executed binary
-               not allowlisted) or the kernel/intent engine labelled the process (reverse shell / fd redirect,
-               intent violation, ...). Also covers descendants of a HIGH process. These are the alerts.
+               not allowlisted, or an allowlisted transfer tool uploading a secret) or the kernel/intent
+               engine labelled the process (reverse shell / fd redirect, intent violation, ...). Also covers descendants of a HIGH process. These are the alerts.
       MEDIUM - the only signal is a privilege-escalation label (MEDIUM_ONLY_LABELS: sudo, setuid helpers).
                Listed after the alerts, not counted as one and NOT used as a seed for descendant
                inheritance. With another signal it is HIGH: a rule or the ML ensemble on the same process,
@@ -288,9 +298,66 @@ def analyze(G: nx.DiGraph, features=None, model=None) -> Analysis:
 
     allowed = {n for n in node_list if _runs_allowed_binary(n)}
 
+    def _connected(node):
+        return any(data.get("relation") == "CONNECTED_TO" for _, _, data in G.out_edges(node, data=True))
+
+    def _rsync_received(node, path):
+        """
+        True if this rsync downloaded `path`: it reads the old local copy to compute the delta, which looks like
+        an upload, but only a receiving rsync forks a child (no exec) that writes the new copy, to the file
+        itself or to a temp file named ".<name>.XXXXXX".
+        """
+        base = path.rsplit("/", 1)[-1]
+        temp = re.compile(re.escape("." + base.removeprefix(".")) + r"\.[A-Za-z0-9]{6}")
+        for _, child, data in G.out_edges(node, data=True):
+            if data.get("relation") != "FORKED":
+                continue
+            out = list(G.out_edges(child, data=True))
+            if any(d.get("relation") == "EXECUTES" for _, _, d in out):
+                continue
+            for _, t, d in out:
+                name = str(t).rsplit("/", 1)[-1]
+                if d.get("relation") == "OPENS" and d.get("write") and (name == base or temp.fullmatch(name)):
+                    return True
+        return False
+
+    def _uploaded_secret(node):
+        """
+        The STRONG sensitive file an allowlisted transfer tool sent out, else None. The tool opens the local file
+        itself, so the access mode gives the direction: an upload has to read it, a download opens it write-only.
+        A missing `read` attribute (older captures) counts as a read. Open/connect order is ignored: scp opens
+        the file after its ssh child has connected.
+        """
+        out = list(G.out_edges(node, data=True))
+        exec_ts, binary = max((_edge_timestamp(d), str(t)) for _, t, d in out if d.get("relation") == "EXECUTES")
+        if binary not in TRANSFER_BINARIES:
+            return None
+        if not _connected(node) and not (binary in SSH_CHILD_BINARIES and any(
+                d.get("relation") == "FORKED" and c in allowed and _connected(c) for _, c, d in out)):
+            return None
+        for _, t, d in out:
+            path, open_ts = str(t), _edge_timestamp(d)
+            if (d.get("relation") != "OPENS" or open_ts is None or not d.get("read", True)
+                    or not _is_strong_sensitive(path)):
+                continue
+            base = path.rsplit("/", 1)[-1]
+            if ".ssh/" in path and (base.endswith(".pub") or base.startswith("known_hosts")
+                                    or base in ("config", "authorized_keys")):
+                continue   # not secret
+            if open_ts >= exec_ts:
+                if binary == "/usr/bin/ssh" and ".ssh/" in path:
+                    continue   # ssh reading its own identity
+            elif exec_ts - open_ts > config.READ_THEN_CONNECT_WINDOW_NS:
+                continue   # just before the exec it is a redirect (`ssh host < secret`: the shell opens it, then execs)
+            if binary == "/usr/bin/rsync" and _rsync_received(node, path):
+                continue
+            return path
+        return None
+
     def _rule_reason(i, node):
         if node in allowed:
-            return None
+            secret = _uploaded_secret(node)
+            return ("rule1", f"allowlisted transfer tool sent sensitive file {secret}") if secret else None
         # Rule 1: the same process read a sensitive file and connected out within the correlation window, in
         # either order (connecting first and reading afterwards used to evade it).
         if X[i][correlated_idx] == 1:

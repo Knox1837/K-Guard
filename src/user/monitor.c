@@ -390,15 +390,20 @@ static int handle_event(void *ctx, void *data, size_t sz) {
             printf("\"event\": \"EXEC\", \"pid\": %u, \"ppid\": %u, \"uid\": %u, \"gid\": %u, \"comm\": \"%s\", \"target\": \"%s\"}\n",
                    e->pid, e->ppid, e->uid, e->gid, e->comm, e->filename);
             break;
-        case TYPE_OPEN:
+        case TYPE_OPEN: {
+            // arg1 = open flags. O_RDWR sets both; write alone couldn't tell it apart from a write-only open.
+            int accmode = (int)(e->arg1 & O_ACCMODE);
+            const char *can_read = accmode != O_WRONLY ? "true" : "false";
+            const char *can_write = accmode != O_RDONLY ? "true" : "false";
             if (has_intent) {
-                printf("\"event\": \"OPEN\", \"pid\": %u, \"ppid\": %u, \"uid\": %u, \"gid\": %u, \"comm\": \"%s\", \"target\": \"%s\", \"assigned_fd\": %lld, \"intent\": \"%s\"}\n",
-                       e->pid, e->ppid, e->uid, e->gid, e->comm, e->filename, e->retval, json_escape(intent_val.task));
+                printf("\"event\": \"OPEN\", \"pid\": %u, \"ppid\": %u, \"uid\": %u, \"gid\": %u, \"comm\": \"%s\", \"target\": \"%s\", \"assigned_fd\": %lld, \"read\": %s, \"write\": %s, \"intent\": \"%s\"}\n",
+                       e->pid, e->ppid, e->uid, e->gid, e->comm, e->filename, e->retval, can_read, can_write, json_escape(intent_val.task));
             } else {
-                printf("\"event\": \"OPEN\", \"pid\": %u, \"ppid\": %u, \"uid\": %u, \"gid\": %u, \"comm\": \"%s\", \"target\": \"%s\", \"assigned_fd\": %lld, \"intent\": null}\n",
-                       e->pid, e->ppid, e->uid, e->gid, e->comm, e->filename, e->retval);
+                printf("\"event\": \"OPEN\", \"pid\": %u, \"ppid\": %u, \"uid\": %u, \"gid\": %u, \"comm\": \"%s\", \"target\": \"%s\", \"assigned_fd\": %lld, \"read\": %s, \"write\": %s, \"intent\": null}\n",
+                       e->pid, e->ppid, e->uid, e->gid, e->comm, e->filename, e->retval, can_read, can_write);
             }
             break;
+        }
         case TYPE_FORK:
             printf("\"event\": \"FORK\", \"pid\": %u, \"ppid\": %u, \"comm\": \"%s\", \"child_pid\": %lld, \"child_start_time_ns\": %llu}\n",
                    e->pid, e->ppid, e->comm, e->retval, e->arg1);

@@ -15,6 +15,7 @@ import networkx as nx
 from intent_validator import validate_open_event
 from enforcement import enforce_violation, ENFORCE_MODE
 from sensitive_paths import get_sensitive_paths_config
+from sshd_handoff import SshdHandoff
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = 'kguard-live-monitoring'
@@ -33,6 +34,9 @@ socketio = SocketIO(
 
 # Global graph state
 G = nx.DiGraph()
+
+# Labels socket -> stdio redirects as reverse shells, except sshd handing a login to sshd-session / sshd-auth
+SSHD_HANDOFF = SshdHandoff(G)
 
 # Noise Filter - expanded to reduce graph clutter
 NOISE_FILTER = {
@@ -138,6 +142,7 @@ def prune_graph():
             deleted_nodes.append(str(n))
             G.remove_node(n)
         del node_last_seen[n]
+        SSHD_HANDOFF.forget(n)
     
     if stale:
         print(f"[PRUNE] Removed {len(stale)} stale nodes", flush=True)
@@ -199,6 +204,8 @@ def process_event(event):
             'target': str(target),
             'data': {'relation': 'EXECUTES', 'timestamp': ts}
         })
+        if SSHD_HANDOFF.on_exec(process_node_id, event):
+            nodes_to_update.append(make_node_data(process_node_id, G.nodes[process_node_id]))
         touch(process_node_id, ts)
         touch(target, ts)
     
@@ -356,12 +363,11 @@ def process_event(event):
         
         # Update security attributes based on event type
         if type_id == TYPE_DUP_REDIRECT:
-            G.nodes[process_node_id]["has_fd_redirect"] = True
-            G.nodes[process_node_id]["security_label"] = "CRITICAL_REVERSE_SHELL_FD_REDIRECT"
-            G.nodes[process_node_id]["security_score"] = G.nodes[process_node_id].get("security_score", 0) + 50
+            SSHD_HANDOFF.on_redirect(process_node_id, event)    # label, has_fd_redirect and score
         
         elif type_id == TYPE_TCP_ACCEPT:
             G.nodes[process_node_id]["inbound_connections"] = G.nodes[process_node_id].get("inbound_connections", 0) + 1
+            SSHD_HANDOFF.on_accept(process_node_id, event)
         
         elif type_id == TYPE_CREDS_CHANGE:
             old_uid = event.get("old_uid", 0)

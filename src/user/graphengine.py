@@ -11,6 +11,7 @@ from clc_alerts import read_hidden_pids, apply_hidden_marks
 from intent_validator import validate_open_event
 from enforcement import enforce_violation, ENFORCE_MODE
 from sensitive_paths import get_sensitive_paths_config
+from sshd_handoff import SshdHandoff
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 OUTPUT_DIR = BASE_DIR / "output"
@@ -19,6 +20,9 @@ GEXF_FILE = OUTPUT_DIR / "system_behavior_graph.gexf"
 
 # Initialize Directed Causal Provenance Graph
 G = nx.DiGraph()
+
+# Labels socket -> stdio redirects as reverse shells, except sshd handing a login to sshd-session / sshd-auth
+SSHD_HANDOFF = SshdHandoff(G)
 
 # Noise Filter
 NOISE_FILTER = {"systemd", "systemd-journal", "dbus-daemon", "packagekitd"}
@@ -121,6 +125,7 @@ def prune_graph():
         if G.has_node(n):
             G.remove_node(n)   # networkx drops incident edges automatically
         del node_last_seen[n]
+        SSHD_HANDOFF.forget(n)
     if stale:
         print(f"[PRUNE] Removed {len(stale)} node(s) older than the {TTL_NS // 60_000_000_000}-minute TTL", flush=True)
 
@@ -150,6 +155,7 @@ try:
                 G.add_node(process_node_id, type="process", comm=comm, pid=pid, uid=event.get("uid"), gid=event.get("gid"))
                 G.add_node(target, type="file_binary")
                 G.add_edge(process_node_id, target, relation="EXECUTES", timestamp=ts)
+                SSHD_HANDOFF.on_exec(process_node_id, event)
                 touch(process_node_id, ts)
                 touch(target, ts)
 
@@ -256,13 +262,11 @@ try:
                     continue
                 if not G.has_node(process_node_id):
                     G.add_node(process_node_id, type="process", comm=comm, pid=pid)
-                G.nodes[process_node_id]["security_label"] = "CRITICAL_REVERSE_SHELL_FD_REDIRECT"   
+                SSHD_HANDOFF.on_redirect(process_node_id, event)    # label, has_fd_redirect and score
                 G.nodes[process_node_id]["redirected_fd"] = event.get("redirected_fd", "") # which stdio fd (0/1/2)
                 G.nodes[process_node_id]["socket_fd"] = event.get("socket_fd", "")# which fd held the socket
                 G.nodes[process_node_id]["redirect_dest_ip"] = event.get("dest_ip", "")
                 G.nodes[process_node_id]["redirect_dest_port"] = event.get("dest_port", "")
-                G.nodes[process_node_id]["has_fd_redirect"] = True
-                G.nodes[process_node_id]["security_score"] = G.nodes[process_node_id].get("security_score", 0) + 50
                 touch(process_node_id, ts)
             
             # 6. TCP ACCEPT (INBOUND CONNECTION) HANDLING
@@ -278,6 +282,7 @@ try:
                 # Track inbound connections as node attribute
                 G.nodes[process_node_id]["inbound_connections"] = G.nodes[process_node_id].get("inbound_connections", 0) + 1
                 G.nodes[process_node_id]["last_inbound_from"] = f"{remote_ip}:{remote_port}"
+                SSHD_HANDOFF.on_accept(process_node_id, event)
                 touch(process_node_id, ts)
             
             # 7. CREDENTIAL CHANGE HANDLING (PRIVILEGE ESCALATION)
